@@ -506,6 +506,10 @@ class Rollout(NamedTuple):
     last_obs: FloatArray
     last_mask: BoolArray
     last_player: IntArray | None  # (num_envs,) turn-based games
+    # Decisions the trained network took, of the decision shape; None: all
+    # of them. A frozen-opponent exploiter (exploiter_common.py) shares its
+    # games with a frozen policy, whose decisions stay out of the loss.
+    learner: BoolArray | None = None
 
 
 def is_parallel(env) -> bool:
@@ -525,10 +529,11 @@ def gae(
     gae_lambda,
 ):
     """Per-player (AECEnv) or per-agent (ParallelEnv) GAE of a rollout:
-    advantages, value targets and valid, of the decision shape."""
+    advantages, value targets and valid, of the decision shape (valid only at
+    rollout.learner's decisions when it is set)."""
     tr = rollout.tr
     if parallel:
-        return per_agent_gae(
+        advantages, targets, valid = per_agent_gae(
             values,
             tr.reward,
             jnp.broadcast_to(tr.done[..., None], tr.reward.shape),
@@ -537,17 +542,23 @@ def gae(
             gamma,
             gae_lambda,
         )
-    return per_player_gae(
-        values,
-        tr.reward,
-        tr.done,
-        tr.truncated,
-        tr.player,
-        last_value,
-        rollout.last_player,
-        gamma,
-        gae_lambda,
-    )
+    else:
+        advantages, targets, valid = per_player_gae(
+            values,
+            tr.reward,
+            tr.done,
+            tr.truncated,
+            tr.player,
+            last_value,
+            rollout.last_player,
+            gamma,
+            gae_lambda,
+        )
+    return advantages, targets, _learner_only(rollout, valid)
+
+
+def _learner_only(rollout: Rollout, valid: BoolArray) -> BoolArray:
+    return valid if rollout.learner is None else valid & rollout.learner
 
 
 def q_lambda_targets(
@@ -559,10 +570,11 @@ def q_lambda_targets(
     gamma,
 ):
     """Per-player (AECEnv) or per-agent (ParallelEnv) Peng's Q(lambda)
-    targets of a rollout and valid, of the decision shape."""
+    targets of a rollout and valid, of the decision shape (valid only at
+    rollout.learner's decisions when it is set)."""
     tr = rollout.tr
     if parallel:
-        return per_agent_q_lambda_targets(
+        targets, valid = per_agent_q_lambda_targets(
             q_max,
             tr.reward,
             jnp.broadcast_to(tr.done[..., None], tr.reward.shape),
@@ -571,17 +583,19 @@ def q_lambda_targets(
             last_q_max,
             gamma,
         )
-    return per_player_q_lambda_targets(
-        q_max,
-        tr.reward,
-        tr.done,
-        tr.truncated,
-        tr.player,
-        traces,
-        last_q_max,
-        rollout.last_player,
-        gamma,
-    )
+    else:
+        targets, valid = per_player_q_lambda_targets(
+            q_max,
+            tr.reward,
+            tr.done,
+            tr.truncated,
+            tr.player,
+            traces,
+            last_q_max,
+            rollout.last_player,
+            gamma,
+        )
+    return targets, _learner_only(rollout, valid)
 
 
 def minibatch_epochs(
