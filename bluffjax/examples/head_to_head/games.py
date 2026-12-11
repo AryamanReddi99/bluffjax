@@ -27,7 +27,7 @@ All numbers are from A's point of view:
   played twice, A in seat 0 and then in seat 1 (mirrored).
 - Kemps (2 teams of 2): A's checkpoint plays both partners of one team, B's
   the other team; 16 deals, each played twice with the teams swapped.
-- Werewolf (2 werewolves, 4 humans): A's checkpoint controls every player of
+- Werewolf (2 werewolves, 6 humans): A's checkpoint controls every player of
   one team, B's the other; 16 role deals, each played twice, A as the
   werewolves and then as the humans. extra: A's win rates as werewolves and
   as villagers (humans).
@@ -51,8 +51,8 @@ Outcomes, as in the training scripts' evaluators:
   = A's total env reward.
 - Kemps (parallel_nfsp_common.evaluate_kemps): the team's reward (+1 win,
   -1 loss, 0 real deal or horizon cut-off).
-- Werewolf (play_eval_games): the team's reward (+10 win, -10 loss, 0 no
-  winner at the horizon).
+- Werewolf (play_eval_games): the team's reward (+10 win, -10 loss; every
+  game has a winner).
 
 The episodes of all pairs of a game are played at once: jax.vmap over the
 checkpoint pairs (in chunks of --chunk pairs) and, inside, over the 32
@@ -166,7 +166,7 @@ GAMES = {
         "werewolf",
         "Werewolf",
         "team reward per game (+10 win, -10 loss)",
-        "2 werewolves vs 4 villagers: the row checkpoint controls every player "
+        "2 werewolves vs 6 humans: the row checkpoint controls every player "
         "of one team and the column checkpoint the other; 16 role deals per "
         "pair, each played twice with the sides swapped (same reset and "
         "env-step keys).",

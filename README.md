@@ -76,7 +76,7 @@ Click a game to play it.
 | 7-Card Stud 🆕 | `seven_card_stud` | 2–10 | 76+262n | 4 | AEC | chips/hand |
 | Goofspiel | `goofspiel` | ≥2 | N(n+2)+n | N (13; `num_cards`) | Parallel | win rate; exploitability for n = 2, N ≤ 6 |
 | Bluff 🆕 | `bluff` | ≥2 | 270+54n | 13 | AEC | win rate |
-| Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 7+6n | n+1 | AEC | win rate |
+| Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 9+6n+5n² | 3n+2 | AEC | win rate |
 | Kemps 🆕 | `kemps` | 4, 6, 8, … | 104+n·c | (170+n/2)·c | Parallel | win rate |
 
 <sub>🆕 not previously studied in RL. Sizes are for the default settings; <i>c</i> is the size of Kemps' communication channel (default 2).</sub>

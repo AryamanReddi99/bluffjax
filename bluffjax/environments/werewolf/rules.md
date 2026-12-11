@@ -47,108 +47,130 @@ sharing seer information, etc.), then hold a vote. The player with the most vote
 
 ## Environment Rules
 
-**Players and roles.** `num_agents=6` (default), of which `num_werewolves=2`
-are werewolves, plus exactly 1 doctor, 1 seer, and 2 villagers. Role are randomly permuted across the 6 seats each episode.
+**Players and roles.** `Werewolf(num_agents=8, num_werewolves=2)` (the
+defaults): `num_werewolves` werewolves, exactly 1 doctor, 1 seer, and
+`num_agents - 2 - num_werewolves` villagers (4 by default). The doctor, the
+seer and the villagers are the *humans* (the villager team). The roles are
+dealt uniformly at random to the player indices every episode. A
+configuration needs `num_werewolves >= 1` and more humans than werewolves
+(`2 * num_werewolves < num_agents`); otherwise the constructor raises.
+Werewolves know each other; nobody else knows any role but their own.
 
-**Actions.** `num_actions = num_agents + 1 = 7`. Actions `0..num_agents-1`
-are a **relative target** (`0` = self, `k` = the player `k` seats ahead,
-wrapping) converted to an absolute player index via `_to_absolute`; action
-`num_agents` (`6`) is **noop** (used for "no target" / pass / abstain, and
-is what non-acting players are forced to submit).
+**Phases.** A game cycles `NIGHT -> CLAIM -> ACCUSE_1 -> ACCUSE_2 -> VOTE ->
+NIGHT -> ...` until a team has won. `state.phase` and the observation's phase
+one-hot (5) use these values:
 
-**Phases.** `state.phase` is one of three values (matching the obs's phase
-one-hot of size 3):
-
-| Phase | Value | Who acts | Actions available |
+| Phase | Value | Who acts, in what order | Legal actions |
 |---|---|---|---|
-| `PHASE_NIGHT` | 0 | one designated actor per sub-phase | target or noop |
-| `PHASE_ACCUSE` | 1 | every seat, in order 0..N-1 | target (opt.) or noop |
-| `PHASE_VOTE` | 2 | every seat, in order 0..N-1 | target (alive) / noop (dead only) |
+| `PHASE_NIGHT` | 0 | the living doctor, seer and werewolves, in `night_order` | a target (no no-op) |
+| `PHASE_CLAIM` | 1 | every living player, once, in seat order from the day's first speaker | a claim or no claim |
+| `PHASE_ACCUSE_1` | 2 | the same | another living player, or pass |
+| `PHASE_ACCUSE_2` | 3 | the same | another living player, or pass |
+| `PHASE_VOTE` | 4 | the same | another living player (no pass) |
 
-Night is itself broken into 4 sequential **sub-phases** (`night_subphase`,
-tracked via `night_order = [doctor_idx, seer_idx, werewolf0_idx,
-werewolf1_idx]`, fixed at reset):
-`NIGHT_DOCTOR(0) -> NIGHT_SEER(1) -> NIGHT_WEREWOLF_0(2) -> NIGHT_WEREWOLF_1(3)`.
-Exactly one designated actor takes one action per sub-phase, in that fixed order.
+Dead players never get a turn.
 
-- **Doctor step:** target any living player (including themself -
-  `doctor_mask = state.alive` has no self-exclusion) to protect, or noop
-  (protects no one).
-- **Seer step:** target any living player (self-targeting also allowed) to
-  investigate. `seer_results[target]` is immediately set to `+1` if that
-  player is a werewolf, `-1` otherwise (villager, doctor, or seer all read
-  as `-1`); `0` means "not yet investigated." This array is **never reset
-  during the game** (only at `reset()`), so a seer's knowledge accumulates
-  and persists across all subsequent nights/days.
-- **Werewolf steps:** each living werewolf targets any living
-  *non-werewolf* player (`werewolf_mask` excludes werewolf-role players, so
-  werewolves can't target each other or themselves) or noops. Stored
-  per-werewolf.
+**Turn order.** The player index is only an internal ordering. At reset the
+first speaker of the first day is drawn uniformly at random, and the night
+order is `night_order = [doctor, seer, werewolf_0, ..., werewolf_{k-1}]`, the
+werewolves in an order drawn at reset. Each day's first speaker is the first
+living player at or after the seat after the previous day's first speaker
+(for the first day, at or after the drawn one); the claim, both accusation
+rounds and the vote all go round the living players in seat order from it.
+At night the living night actors act in `night_order`.
 
-After both werewolf sub-phases,
-- If the two werewolves agree on a target, that's the kill target.
-- If one is dead or nooped, the other's choice is used.
-- If they disagree (both alive, both non-noop, different targets), the
-  target is chosen uniformly at random between the two.
-- If the kill target equals the doctor's protected target, the kill is
-  negated (no death) - **the doctor can save themself**.
-- The victim (if any) is marked dead.
+**Actions.** One discrete action space, `num_actions = 3n + 2` (26 for
+`n = num_agents = 8`). Players are named by a *relative* index `j`: the
+player `j` seats after the acting player (`0` is itself).
 
-**Accuse phase.** All `num_agents` seats act **in fixed absolute seat order
-0,1,2,...,num_agents-1**, one action each, regardless of alive/dead status.
-A living player may target any *other* living player (self-targeting
-excluded) as an "accusation," or noop (noop is always legal here, even for
-the living) - accusing is optional. A dead player's turn is forced to noop.
+| Actions | Meaning | Legal in |
+|---|---|---|
+| `0 .. n-1` | target `j`: protect / check / attack at night, accuse, vote | night, accuse, vote |
+| `n .. 2n-1` | claim "I am the seer and player `j` is a werewolf" | claim |
+| `2n .. 3n-1` | claim "I am the seer and player `j` is not a werewolf" | claim |
+| `3n` | claim "I am the doctor" | claim |
+| `3n + 1` | no-op: no claim (claim phase), pass (accuse phases) | claim, accuse |
 
-**Accusations are purely a broadcast/signaling channel: they do not affect
-who gets eliminated.** They are exposed to every player's observation as an
-aggregate "was I accused by anyone" bit and are reset only when the
-*next* night resolves (so they remain visible through the ensuing vote
-phase). After all 6 seats have acted, the phase auto-advances to
-`PHASE_VOTE`.
+`get_avail_actions` gives the legal actions of the player to act:
 
-**Vote phase.** Again all `num_agents` seats act in fixed absolute order
-0..num_agents-1. A living player must vote for a living player other than
-themself (**noop is not a legal action for living players in this phase** -
-`vote_avail`'s noop slot is only enabled when `~alive[cp]`, i.e. only dead
-seats may/must noop). `votes[seat]` records the choice.
+- **Doctor (night):** any living player, itself included, to protect.
+- **Seer (night):** any other living player, to check. `seer_results[target]`
+  becomes `+1` if that player is a werewolf and `-1` otherwise (`0` =
+  unchecked). The results are kept for the whole game.
+- **Werewolf (night):** any living human, to attack (never itself or another
+  werewolf). Each living werewolf picks one.
+- **Claim:** a seer claim about any *other living* player (either report),
+  the doctor claim, or no claim. Any player may make any claim, true or
+  false; the env never checks a claim. A claim replaces the player's previous
+  one; no claim keeps it. Every player's latest claim is public and stays so
+  after the player dies.
+- **Accuse (each round):** any other living player, or pass. Accusations are
+  public and have no effect on the vote count.
+- **Vote:** any other living player.
 
-After all 6 seats have acted, game tallies votes from
-living voters only, breaks ties randomly and eliminates a player. If the game isn't
-over, the phase resets to `PHASE_NIGHT`, night buffers (`doctor_target`,
-`seer_target`, `werewolf_targets`, `votes`) are cleared, and play continues
-with the doctor.
+**Night resolution** (on the last living night actor's step). The victim is
+the living werewolves' most picked target, ties broken uniformly at random;
+it dies unless it is the player the doctor protected (the doctor can save
+itself). A dead doctor or seer simply doesn't act.
 
-**Episode length / timeout.** `horizon=200` individual action-steps (not
-rounds - one full night+accuse+vote round consumes `4 + 6 + 6 = 16` steps,
-so roughly 12 rounds fit in the default horizon). If `timestep >= horizon`
-before either team wins, the episode is forcibly ended with `game_winner=0`,
-i.e. **the villager team is awarded the win on timeout**.
+**Vote resolution** (on the last vote). The player with the most votes is
+eliminated, ties broken uniformly at random. Every living player votes, so
+somebody is always eliminated. The eliminated player's role is **not**
+revealed. The day's votes become public (the observation's last votes) once
+the vote is over.
 
-**Rewards.** All rewards are `0` on non-terminal steps. On the terminal
-step, every agent whose role's team matches `game_winner` gets `+10`;
-everyone else gets `-10`.
+**Winning and rewards.** After every night and every vote: the humans win if
+no werewolf is alive; the werewolves win if the living werewolves are at
+least as many as the living humans. The game ends at once; every player of
+the winning team gets `+10` and every player of the losing team `-10` on that
+step, alive or not. All other rewards are `0`.
 
-**Observation** (`obs_dim = 4 + 3 + num_agents + num_agents + num_agents*3 + num_agents = 43` for default `num_agents=6`), all rolled to the acting player's relative perspective (self = index 0):
-1. Own role, one-hot (4).
-2. Current phase, one-hot (3).
-3. Alive mask, relative (`num_agents`).
-4. Werewolf teammates mask, relative - all zero unless the observer is a werewolf, in which case it flags the other living werewolf (`num_agents`).
-5. Seer results, ternary one-hot per seat (`num_agents * 3`, encoding `{-1,0,1} -> 3`-dim one-hot) - all zero unless the observer is the seer.
-6. "Was I accused by anyone this round" bit per seat, relative (`num_agents`).
+**Episode length.** Every vote eliminates a player, and a day starts only
+with `A >= 3` living players (otherwise a team has already won), so a game
+has at most `n - 2` days, each preceded by one night. A day with `A` living
+players takes `4A` steps (a claim, two accusations and a vote each) and a
+night at most `2 + num_werewolves`. Hence every game ends with a winner
+within
+
+    horizon = sum_{A=3..n} 4A + (n - 2)(2 + num_werewolves) = (n - 2)(2n + num_werewolves + 8)
+
+steps (`max_game_length`; 156 for 8 players and 2 werewolves), which the env
+reports as `env.horizon`. There is no timeout and no draw.
+
+**Observation** of the player to act, all players relative to it (index 0 is
+itself, for both the player axes and the players a field names), with
+`n = num_agents`; `obs_dim = 9 + 6n + 5n^2` (377 for `n = 8`):
+
+1. Own role, one-hot (4): villager, werewolf, doctor, seer.
+2. Phase, one-hot (5).
+3. Living players (`n`).
+4. Werewolf teammates (`n`): the other werewolves, all zero unless the
+   observer is a werewolf.
+5. Seer results (`3n`): per player a one-hot of `{-1, 0, +1}` (human,
+   unchecked, werewolf); all zero unless the observer is the seer.
+6. Latest claims (`n x (2n + 1)`): per claimer, `[doctor claim, seer claim
+   "j is a werewolf" one-hot over j (n), seer claim "j is not a werewolf"
+   one-hot over j (n)]`; all zero if it has made no claim.
+7. Accusations (`2 x n x n`): `[round, accuser, accused]` of the current day
+   (during the night, of the day before; cleared at the start of each day).
+8. Last votes (`n x n`): `[voter, voted for]` of the last completed vote
+   (zero before the first vote; the votes of the vote in progress are not
+   shown).
 
 ## Simplifications
 
-- **No natural-language discussion.** The social mechanics of default Werewolf/Mafia - free-form verbal argument, persuasion, lying, and
-  claiming roles - are not implemented here. The inter-player
-  communication is the discrete accuse action, broadcast only as an aggregate "accused by someone" bit and the vote action itself.
+- **No natural-language discussion.** Free-form argument and persuasion are
+  replaced by three discrete public channels: one role claim per player per
+  day (with the seer's report as part of a seer claim), two rounds of
+  accusations, and the public record of the last vote. Only a player's latest
+  claim is shown, not its history.
 - **Vote ties are broken by uniform random noise**, not by a revote, PK
   (player-kill) speech round, or "no elimination" rule as in some rulesets
-  (e.g. Wolfcha's tied-players revote).
-- **Fixed, minimal role set.** Only villager/werewolf/doctor/seer exist - no hunter, witch, bodyguard, cupid,
-  minion, tanner, or other special roles - these might be impplemented in future versions!.
+  (e.g. Wolfcha's tied-players revote). Every day eliminates a player.
+- **Roles are not revealed** at death.
+- **Fixed, minimal role set.** Only villager/werewolf/doctor/seer exist - no
+  hunter, witch, bodyguard, cupid, minion, tanner, or other special roles.
 - **Reward structure is a simple terminal team-outcome signal** (`+10`/`-10`
-  split strictly along werewolf-vs-not role lines), with no shaping for
+  split strictly along werewolf-vs-human lines), with no shaping for
   individual actions (e.g., no bonus for a correct accusation or a
-  successful save), and a 200-step hard timeout that defaults to a
-  villager-team win.
+  successful save).

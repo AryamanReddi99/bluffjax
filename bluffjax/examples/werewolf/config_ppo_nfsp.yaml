@@ -31,9 +31,8 @@ env_name: werewolf
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 6
+  num_agents: 8
   num_werewolves: 2
-  horizon: 200
 
 # comparison: the average and best-response policies each play compare_episodes
 # complete games, the learner controlling every player of one team (werewolves

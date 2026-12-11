@@ -43,7 +43,7 @@ ENV_KWARGS = {
     "bluff": dict(num_agents=2, horizon=200),
     "five_card_draw": dict(num_agents=2),
     "seven_card_stud": dict(num_agents=2),
-    "werewolf": dict(num_agents=6, num_werewolves=2, horizon=200),
+    "werewolf": dict(num_agents=8, num_werewolves=2),
 }
 # logged as {stat}_vs_{random|baseline} for the average policy and
 # {stat}_br_vs_{random|baseline} for the BR

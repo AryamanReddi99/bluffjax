@@ -24,16 +24,18 @@ and holds its role (and, for a werewolf, its teammates).
   learner's policy controlling every player of one team and the opponent
   (uniformly random legal play or a checkpoint) every player of the other;
   the learner's team alternates over the games from a random one, so it plays
-  the werewolves in half of them (see play_eval_games). Logged per policy: win, loss and draw (no winner at the horizon)
-  rates, the win rate of the decided games, the return and the game length,
-  and the win rates by the learner's team (a rate with no games behind it is
-  NaN), as {stat}_vs_{random|baseline} for the average policy and
+  the werewolves in half of them (see play_eval_games). Logged per policy:
+  win, loss and draw (no winner; 0, as every game has one, kept for the
+  format shared with the other games) rates, the win rate of the decided
+  games, the return and the game length, and the win rates by the learner's
+  team (a rate with no games behind it is NaN), as {stat}_vs_{random|baseline} for the average policy and
   {stat}_br_vs_{random|baseline} for the BR.
 - Game metrics (bluffjax.metrics.werewolf: villager vote, elimination and
-  accusation accuracy, seer information use, doctor save rate, votes received
-  by werewolves and villagers) are counted at every rollout step and logged
-  every update, as game/<rate> for the decisions of players following the
-  average policy and game_br/<rate> for those following the BR (by the policy
+  accusation accuracy, votes following seer reports, true seer claims, seer
+  claim rates of the seer and the werewolves, seer information use, doctor
+  save rate, votes received by werewolves and villagers) are counted at
+  every rollout step and logged every update, as game/<rate> for the
+  decisions of players following the average policy and game_br/<rate> for those following the BR (by the policy
   of the player each event is credited to), each with the number of events
   behind it (game/n_villager_votes, ...).
 
@@ -297,8 +299,8 @@ class EvalResult(NamedTuple):
 
     win: FloatArray  # the learner's team won
     loss: FloatArray  # the other team won
-    draw: FloatArray  # the env horizon ended the game without a winner
-    ret: FloatArray  # the learner's team's total reward (+10, -10 or 0)
+    draw: FloatArray  # no winner (never: every Werewolf game has one)
+    ret: FloatArray  # the learner's team's total reward (+10 or -10)
     length: FloatArray  # env steps
     werewolf: FloatArray  # the learner played the werewolves (else the humans)
 
@@ -326,11 +328,11 @@ def play_eval_games(
     plays each team in half of the games. Roles, the first speaker and the
     night order are dealt at random at reset, and the learner's policy acts
     for whichever players hold its team's roles. Every game is played with
-    env.step_env (no auto-reset) until a team has won or the env horizon ends
-    it without a winner. The env pays +10 to every player of the winning team
-    and -10 to every player of the losing one when the game ends, so the
-    learner's return (its team's) is a win if positive, a loss if negative
-    and a draw (no winner) if zero.
+    env.step_env (no auto-reset) until a team has won, which every game does
+    within the env horizon (see max_game_length). The env pays +10 to every
+    player of the winning team and -10 to every player of the losing one when
+    the game ends, so the learner's return (its team's) is a win if
+    positive and a loss if negative.
     """
     rng_team, rng_games = jax.random.split(rng)
     offset = jax.random.randint(rng_team, (), 0, 2)

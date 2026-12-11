@@ -5,18 +5,21 @@ checkpoints.
 - scripted games with env.step (auto-reset, as in training): a night on which
   the doctor saves the werewolves' target and one on which it doesn't, a day
   vote that removes a werewolf, a seer check followed by the accusation or
-  the elimination of that werewolf (and one followed by neither), votes and
-  accusations of both teams, games won at a vote by either team and at night
-  by the werewolves (the next state is then the next game's), a dead doctor,
-  horizon cuts; each event is credited to the right players, once, on the
-  step that resolves it;
+  the elimination of that werewolf (and one followed by neither), true and
+  false claims of every kind by the seer, the werewolves and a villager,
+  votes that follow a seer report and votes that don't, votes and
+  accusations (both rounds) of both teams, games won at a vote by either team
+  and at night by the werewolves (the next state is then the next game's), a
+  dead doctor; each event is credited to the right players, once, on the step
+  that resolves it;
 - random play: every count equals a step-by-step reference that takes the
   night's victim and the day's elimination from the env's own tie-break (the
   same random key), and the values known for uniform play (a save with
   probability 1 / living players, a villager vote or accusation hits a
   werewolf with probability living werewolves / other living players, the
-  eliminated player is uniform over the living players, and the expected
-  villager votes a living player receives);
+  eliminated player is uniform over the living players, the expected
+  villager votes a living player receives, and the share of claim turns with
+  a seer claim);
 - a tiny training run of each script (CPU), see nfsp_run_checks.
 """
 
@@ -31,7 +34,10 @@ import pytest
 from bluffjax import make
 from bluffjax.environments.werewolf.werewolf import (
     DOCTOR,
-    PHASE_ACCUSE,
+    CLAIM_SEER_WEREWOLF,
+    PHASE_ACCUSE_1,
+    PHASE_ACCUSE_2,
+    PHASE_CLAIM,
     PHASE_NIGHT,
     PHASE_VOTE,
     SEER,
@@ -49,6 +55,14 @@ NAMES = (
     "villager_eliminations_of_werewolf",
     "villager_accusations",
     "villager_accusations_of_werewolf",
+    "reported_votes",
+    "votes_following_report",
+    "seer_claims",
+    "true_seer_claims",
+    "seer_claim_turns",
+    "seer_seer_claims",
+    "werewolf_claim_turns",
+    "werewolf_seer_claims",
     "seer_pairs",
     "seer_hits",
     "doctor_nights",
@@ -60,7 +74,15 @@ NAMES = (
 )
 # players 0, 1 werewolves, 2 the doctor, 3 the seer, 4, 5 villagers
 ROLES = [WEREWOLF, WEREWOLF, DOCTOR, SEER, VILLAGER, VILLAGER]
-NIGHT, ACCUSE, VOTE = PHASE_NIGHT, PHASE_ACCUSE, PHASE_VOTE
+NIGHT, CLAIM, ACCUSE_1, ACCUSE_2, VOTE = (
+    PHASE_NIGHT, PHASE_CLAIM, PHASE_ACCUSE_1, PHASE_ACCUSE_2, PHASE_VOTE
+)
+COUNT_NAMES = (
+    "n_villager_votes", "n_villager_eliminations", "n_villager_accusations",
+    "n_reported_votes", "n_seer_claims", "n_seer_claim_turns",
+    "n_werewolf_claim_turns", "n_seer_pairs", "n_doctor_nights",
+    "n_werewolf_days", "n_villager_days",
+)
 
 
 @pytest.fixture(scope="module")
@@ -100,23 +122,37 @@ def _jitted(env):
     return jax.jit(env.step), jax.jit(gm.step), jax.jit(env.get_avail_actions)
 
 
+def action_of(env, cp, choice):
+    """Absolute choice -> action of player cp: a target, ("W", j) / ("H", j)
+    for a seer claim that j is / is not a werewolf, "D" for the doctor claim,
+    None for the no-op."""
+    n = env.num_agents
+    if choice is None:
+        return env.noop_action
+    if choice == "D":
+        return env.doctor_claim_action
+    if isinstance(choice, tuple):
+        kind, j = choice
+        offset = {"W": env.seer_werewolf_claim_offset, "H": env.seer_human_claim_offset}
+        return offset[kind] + (j - cp) % n
+    return (choice - cp) % n
+
+
 def drive(env, state, script, key=KEY):
     """Plays the phases of `script` in order with env.step (auto-reset) and the
-    metric's step. script: [(phase, {player: target or None (accuse pass)})];
-    the player to act picks its target from the phase's dict.
+    metric's step. script: [(phase, {player: choice})] (see action_of); the
+    player to act picks its choice from the phase's dict.
 
     Returns the per-step counts (numpy, name -> (num_agents,)), the done
     flags and the last state."""
     env_step, metric_step, avail = _jitted(env)
-    n = env.num_agents
     steps, dones = [], []
     for phase, choices in script:
         assert int(state.phase) == phase, (int(state.phase), phase)
         while True:
             cp = int(state.current_player_idx)
-            target = choices[cp]
-            action = n if target is None else (target - cp) % n
-            assert bool(avail(state)[action]), (phase, cp, target)
+            action = action_of(env, cp, choices[cp])
+            assert bool(avail(state)[action]), (phase, cp, choices[cp])
             a = jnp.int32(action)
             next_state, _, reward, _, done, info = env_step(
                 jax.random.fold_in(key, len(steps)), state, a
@@ -153,11 +189,15 @@ def rates_of(steps):
 # =============================================================================
 
 # Night 1: the doctor protects 5, the werewolves' target: saved; the seer
-# checks werewolf 0. Day 1: 0 is accused by the seer and villager 4, and
+# checks werewolf 0. Day 1 (from player 4): werewolf 0 claims to be the seer
+# and names the seer a werewolf, the doctor claims the doctor, the seer
+# reports 0; 0 is accused by villager 4 and the seer, then by villager 5, and
 # voted out by every human (the werewolves vote for 4).
 NIGHT_1_SAVE = (NIGHT, {2: 5, 3: 0, 0: 5, 1: 5})
 DAY_1 = [
-    (ACCUSE, {4: 0, 5: None, 0: 4, 1: None, 2: 3, 3: 0}),
+    (CLAIM, {4: None, 5: None, 0: ("W", 3), 1: None, 2: "D", 3: ("W", 0)}),
+    (ACCUSE_1, {4: 0, 5: None, 0: 4, 1: None, 2: 3, 3: 0}),
+    (ACCUSE_2, {4: None, 5: 0, 0: None, 1: 3, 2: None, 3: None}),
     (VOTE, {4: 0, 5: 0, 0: 4, 1: 4, 2: 0, 3: 0}),
 ]
 
@@ -167,9 +207,12 @@ def test_save_vote_out_and_seer_info(env):
         NIGHT_1_SAVE,
         *DAY_1,
         # Night 2: werewolf 1 kills 4 (the doctor protects itself); the seer
-        # checks 1. Day 2: nobody accuses 1, the humans vote it out: they win.
+        # checks 1. Day 2 (from 5): the seer reports 1, nobody accuses 1, the
+        # humans vote it out: they win.
         (NIGHT, {2: 2, 3: 1, 1: 4}),
-        (ACCUSE, {5: None, 1: 2, 2: None, 3: None}),
+        (CLAIM, {5: None, 1: None, 2: None, 3: ("W", 1)}),
+        (ACCUSE_1, {5: None, 1: 2, 2: None, 3: None}),
+        (ACCUSE_2, {5: None, 1: None, 2: None, 3: None}),
         (VOTE, {5: 1, 1: 2, 2: 1, 3: 1}),
     ]
     steps, dones, state = drive(env, game_state(env), script)
@@ -182,14 +225,26 @@ def test_save_vote_out_and_seer_info(env):
     humans_day_1 = [0, 0, 1, 1, 1, 1]
     humans_day_2 = [0, 0, 1, 1, 0, 1]
     both = np.add(humans_day_1, humans_day_2)
+    # Reported players at the votes: 3 (by 0) and 0 (by 3) on day 1, 3 (by
+    # dead 0) and 1 (by 3) on day 2; the seer's only report is its own, and
+    # 0's names the seer itself, so the seer's votes are not counted.
+    reported = [0, 0, 2, 0, 1, 2]
     assert_counts(
         total(steps),
         villager_votes=both,
         villager_votes_for_werewolf=both,
         villager_eliminations=both,
         villager_eliminations_of_werewolf=both,
-        villager_accusations=[0, 0, 1, 1, 1, 0],
-        villager_accusations_of_werewolf=[0, 0, 0, 1, 1, 0],
+        villager_accusations=[0, 0, 1, 1, 1, 1],
+        villager_accusations_of_werewolf=[0, 0, 0, 1, 1, 1],
+        reported_votes=reported,
+        votes_following_report=reported,
+        seer_claims=[1, 0, 0, 2, 0, 0],
+        true_seer_claims=[0, 0, 0, 2, 0, 0],
+        seer_claim_turns=[0, 0, 0, 2, 0, 0],
+        seer_seer_claims=[0, 0, 0, 2, 0, 0],
+        werewolf_claim_turns=[1, 2, 0, 0, 0, 0],
+        werewolf_seer_claims=[1, 0, 0, 0, 0, 0],
         # day 1: 0 identified and accused (and voted out); day 2: 1
         # identified the night before, voted out without being accused
         seer_pairs=[0, 0, 0, 2, 0, 0],
@@ -206,14 +261,24 @@ def test_save_vote_out_and_seer_info(env):
     assert float(rates["seer_info_use"]) == 1.0
     assert float(rates["werewolf_votes_received"]) == pytest.approx(7 / 3)
     assert float(rates["villager_votes_received"]) == 0.0
+    assert float(rates["vote_follows_report"]) == 1.0
+    assert float(rates["true_seer_claims"]) == pytest.approx(2 / 3)
+    assert float(rates["seer_claim_rate"]) == 1.0
+    assert float(rates["werewolf_seer_claim_rate"]) == pytest.approx(1 / 3)
+    assert float(rates["accusation_accuracy"]) == 0.75
 
 
 def test_werewolves_win_at_the_vote(env):
-    """The seer's check isn't used; a villager votes for a human; the doctor
-    is voted out, which gives the werewolves parity (the env resets)."""
+    """Villager 4 claims to be the seer and names werewolf 1 (right, but not
+    the seer); werewolf 0 claims the doctor; the seer lies that werewolf 0 is
+    no werewolf. The seer's check of 1 isn't used; villager 4 and the seer
+    don't vote for the reported 1; the doctor is voted out, which gives the
+    werewolves parity (the env resets)."""
     script = [
         (NIGHT, {2: 2, 3: 1, 0: 5, 1: 5}),  # 5 dies, the seer checks 1
-        (ACCUSE, {4: 2, 0: None, 1: None, 2: None, 3: 0}),
+        (CLAIM, {4: ("W", 1), 0: "D", 1: None, 2: None, 3: ("H", 0)}),
+        (ACCUSE_1, {4: 2, 0: None, 1: None, 2: None, 3: 0}),
+        (ACCUSE_2, {4: None, 0: None, 1: None, 2: None, 3: None}),
         (VOTE, {4: 2, 0: 2, 1: 2, 2: 0, 3: 0}),
     ]
     steps, dones, state = drive(env, game_state(env), script)
@@ -225,6 +290,11 @@ def test_werewolves_win_at_the_vote(env):
         villager_eliminations=[0, 0, 1, 1, 1, 0],
         villager_accusations=[0, 0, 0, 1, 1, 0],
         villager_accusations_of_werewolf=[0, 0, 0, 1, 0, 0],
+        reported_votes=[0, 0, 1, 1, 0, 0],  # 4's own report doesn't count for 4
+        seer_claims=[0, 0, 0, 1, 1, 0],
+        seer_claim_turns=[0, 0, 0, 1, 0, 0],
+        seer_seer_claims=[0, 0, 0, 1, 0, 0],
+        werewolf_claim_turns=[1, 1, 0, 0, 0, 0],
         seer_pairs=[0, 0, 0, 1, 0, 0],  # 1 neither accused nor voted out
         doctor_nights=[0, 0, 1, 0, 0, 0],
         werewolf_days=[1, 1, 0, 0, 0, 0],
@@ -237,6 +307,9 @@ def test_werewolves_win_at_the_vote(env):
     assert float(rates["seer_info_use"]) == 0.0
     assert float(rates["villager_vote_accuracy"]) == pytest.approx(2 / 3)
     assert float(rates["accusation_accuracy"]) == 0.5
+    assert float(rates["vote_follows_report"]) == 0.0
+    assert float(rates["true_seer_claims"]) == 0.0
+    assert float(rates["werewolf_seer_claim_rate"]) == 0.0
 
 
 def test_werewolves_win_at_night(env):
@@ -275,48 +348,14 @@ def test_split_werewolf_picks(env):
     assert outcomes == {True, False}
 
 
-def test_horizon_cuts(env):
-    """A vote or a night resolved on the last step of the horizon has an
-    unknown outcome (the next state is the next game's and nobody won): its
-    elimination, seer pairs and doctor night are left out; votes,
-    accusations and the votes received that day are known."""
-    horizon = env.horizon
-    # 4 night steps, 6 accusations, 6 votes: the last vote at the horizon
-    state = game_state(env, timestep=horizon - 16)
-    steps, dones, _ = drive(env, state, [NIGHT_1_SAVE, *DAY_1])
-    assert len(steps) == 16 and dones == [False] * 15 + [True]
-    humans = [0, 0, 1, 1, 1, 1]
-    assert_counts(
-        total(steps),
-        villager_votes=humans,
-        villager_votes_for_werewolf=humans,
-        villager_accusations=[0, 0, 1, 1, 1, 0],
-        villager_accusations_of_werewolf=[0, 0, 0, 1, 1, 0],
-        doctor_nights=[0, 0, 1, 0, 0, 0],
-        doctor_saves=[0, 0, 1, 0, 0, 0],
-        werewolf_days=[1, 1, 0, 0, 0, 0],
-        werewolf_votes_received=[4, 0, 0, 0, 0, 0],
-        villager_days=humans,
-    )
-    # the night's last step at the horizon
-    state = game_state(env, timestep=horizon - 4)
-    steps, dones, _ = drive(env, state, [NIGHT_1_SAVE])
-    assert dones == [False, False, False, True]
-    assert_counts(total(steps))
-
-
 def test_registered_and_summary_keys(env):
     gm = make_metrics("werewolf", env)
     assert isinstance(gm, Metrics) and gm.init_carry() == ()
     rates = gm.summarize({name: jnp.zeros(()) for name in NAMES})
-    assert set(gm.rate_names) <= set(rates)
-    assert "accusation_accuracy" in gm.rate_names
+    assert set(rates) == set(gm.rate_names) | set(COUNT_NAMES)
     for name in gm.rate_names:
         assert math.isnan(float(rates[name]))
-    assert {k for k in rates if k.startswith("n_")} == {
-        "n_villager_votes", "n_villager_eliminations", "n_villager_accusations",
-        "n_seer_pairs", "n_doctor_nights", "n_werewolf_days", "n_villager_days",
-    }
+    assert {k for k in rates if k.startswith("n_")} == set(COUNT_NAMES)
 
 
 # =============================================================================
@@ -404,12 +443,37 @@ def reference_counts(env, rec):
             phase, cp, a = s.phase[t, b], s.current_player_idx[t, b], rec["action"][t, b]
             target = (cp + a) % n if a < n else -1
             werewolf = s.roles[t, b] == WEREWOLF
+            alive = s.alive[t, b]
             if phase == PHASE_VOTE and not werewolf[cp]:
                 out["villager_votes"][b, cp] += 1
                 out["villager_votes_for_werewolf"][b, cp] += werewolf[target]
-            if phase == PHASE_ACCUSE and not werewolf[cp] and target >= 0:
+                reported = {
+                    int(s.claim_target[t, b, p])
+                    for p in range(n)
+                    if p != cp and s.claim_kind[t, b, p] == CLAIM_SEER_WEREWOLF
+                }
+                reported = {j for j in reported if alive[j] and j != cp}
+                if reported:
+                    out["reported_votes"][b, cp] += 1
+                    out["votes_following_report"][b, cp] += target in reported
+            accuse = phase in (PHASE_ACCUSE_1, PHASE_ACCUSE_2)
+            if accuse and not werewolf[cp] and target >= 0:
                 out["villager_accusations"][b, cp] += 1
                 out["villager_accusations_of_werewolf"][b, cp] += werewolf[target]
+            if phase == PHASE_CLAIM:
+                seer_claim = n <= a < 3 * n
+                named = (cp + a % n) % n
+                is_seer = s.roles[t, b, cp] == SEER
+                out["seer_claims"][b, cp] += seer_claim
+                out["true_seer_claims"][b, cp] += (
+                    seer_claim and is_seer and (a < 2 * n) == werewolf[named]
+                )
+                if is_seer:
+                    out["seer_claim_turns"][b, cp] += 1
+                    out["seer_seer_claims"][b, cp] += seer_claim
+                if werewolf[cp]:
+                    out["werewolf_claim_turns"][b, cp] += 1
+                    out["werewolf_seer_claims"][b, cp] += seer_claim
     for t, b, kind, choice, _ in _resolutions(env, rec):
         roles, alive = s.roles[t, b], s.alive[t, b]
         werewolf = roles == WEREWOLF
@@ -445,7 +509,12 @@ def reference_counts(env, rec):
     return out
 
 
-ROLLOUTS = {"6p2w": (6, 2, 96, 400, 0), "8p3w": (8, 3, 64, 400, 1), "5p1w": (5, 1, 64, 300, 2)}
+ROLLOUTS = {
+    "6p2w": (6, 2, 96, 400, 0),
+    "8p2w": (8, 2, 64, 400, 3),
+    "8p3w": (8, 3, 64, 400, 1),
+    "5p1w": (5, 1, 64, 300, 2),
+}
 
 
 @pytest.mark.parametrize("case", sorted(ROLLOUTS))
@@ -466,6 +535,8 @@ def test_random_play_matches_reference(case):
     assert 0 < ref["doctor_saves"].sum() < ref["doctor_nights"].sum()
     assert 0 < ref["seer_hits"].sum() < ref["seer_pairs"].sum()
     assert ref["villager_votes_received"].sum() > 0
+    assert 0 < ref["votes_following_report"].sum() < ref["reported_votes"].sum()
+    assert 0 < ref["true_seer_claims"].sum() < ref["seer_claims"].sum()
 
 
 def test_uniform_play_values():
@@ -493,6 +564,9 @@ def test_uniform_play_values():
     close(c["villager_votes_for_werewolf"].sum(), (W / (A - 1))[vote])
     accusation = c["villager_accusations"].sum(-1) > 0
     close(c["villager_accusations_of_werewolf"].sum(), (W / (A - 1))[accusation])
+    # claims: of the 2 (A - 1) + 2 legal actions, 2 (A - 1) are seer claims
+    claim_turn = s.phase == PHASE_CLAIM
+    close(c["seer_claims"].sum(), ((A - 1) / A)[claim_turn])
     # doctor: protects a uniform living player, independently of the target
     night = c["doctor_nights"].sum(-1) > 0
     close(c["doctor_saves"].sum(), (1 / A)[night])
@@ -553,14 +627,11 @@ def test_training_run_logs_metrics_and_checkpoints(name, tmp_path, monkeypatch):
         config_name=name.replace("werewolf_", "config_"),
         env_id="werewolf",
         metrics_cls=Metrics,
-        count_names=(
-            "n_villager_votes", "n_villager_eliminations", "n_villager_accusations",
-            "n_seer_pairs", "n_doctor_nights", "n_werewolf_days", "n_villager_days",
-        ),
+        count_names=COUNT_NAMES,
         networks=_networks,
         opponent_types=("actor_critic", "actor_critic") if ppo else ("actor", "q_network"),
         overrides={"compare_episodes": 4},
-        short_env_kwargs={},  # games end within ~40 steps
+        short_env_kwargs={"num_agents": 5},  # games end within ~40 steps
     )
     for r in records:
         for prefix in ("game", "game_br"):
