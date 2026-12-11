@@ -246,7 +246,7 @@ class Kemps(ParallelEnv):
         swap needs the lose rank in hand and the gain rank in the centre; NOOP
         and the declarations are always legal (in the real game anyone may
         call at any time, and masking a call on the hidden hands would leak
-        them).
+        them). Once the hand is over no action is legal.
         """
         n = self.num_agents
         has_lose = state.agent_hand_counts[:, :, None] >= 1
@@ -257,7 +257,7 @@ class Kemps(ParallelEnv):
         game = jnp.concatenate([swap_valid, other_valid], axis=1) & (step_type == GAME)
         signal = jnp.full((n, self.comm_dim), step_type == SIGNAL)
         pregame = jnp.full((n, self.pregame_vocab), step_type == PREGAME)
-        return jnp.concatenate([game, signal, pregame], axis=1)
+        return jnp.concatenate([game, signal, pregame], axis=1) & ~state.done
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, rng: PRNGKeyArray) -> tuple[KempsState, FloatArray]:
@@ -300,8 +300,13 @@ class Kemps(ParallelEnv):
                 & (hand_counts[seat, lose_rank] >= 1)
                 & (center_counts[gain_rank] >= 1)
             )
-            hand_pos = jnp.argmax(hands[seat] // self.num_suits == lose_rank)
-            center_pos = jnp.argmax(center // self.num_suits == gain_rank)
+            # the lowest card id of each rank (suits never matter for play)
+            hand_pos = jnp.argmin(
+                jnp.where(hands[seat] // self.num_suits == lose_rank, hands[seat], self.deck_size)
+            )
+            center_pos = jnp.argmin(
+                jnp.where(center // self.num_suits == gain_rank, center, self.deck_size)
+            )
             give = hands[seat, hand_pos]
             take = center[center_pos]
             hands = hands.at[seat, hand_pos].set(jnp.where(valid, take, give))
@@ -333,6 +338,8 @@ class Kemps(ParallelEnv):
 
     def _refresh_center(self, state: KempsState) -> KempsState:
         """Sweep the centre away and deal 4 new cards (the caller checks the stock)."""
+        if state.deck.shape[0] < self.num_center:
+            return state  # no stock to refill from: this branch is traced, never taken
         new_center = lax.dynamic_slice(state.deck, (state.deck_idx,), (self.num_center,))
         return state.replace(
             center_cards=new_center,

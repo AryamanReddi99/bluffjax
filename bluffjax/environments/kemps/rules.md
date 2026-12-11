@@ -56,7 +56,7 @@ Every game randomises who goes first: there is no start player, and at every ste
 
 **Action encoding.** One `Discrete(num_actions)` space for all step types, in disjoint ranges:
 - `[0, num_game_actions)`, game actions, `num_game_actions = num_ranks^2 + 1 + k`:
-  - `a < num_ranks^2`: **swap**, `lose_rank = a // num_ranks`, `gain_rank = a % num_ranks`: put one card of `lose_rank` from the hand into the centre and take one centre card of `gain_rank` (`lose_rank == gain_rank` is a legal, pointless swap);
+  - `a < num_ranks^2`: **swap**, `lose_rank = a // num_ranks`, `gain_rank = a % num_ranks`: put the hand's card of `lose_rank` with the lowest card id into the centre and take the centre's card of `gain_rank` with the lowest card id (both chosen before either moves) (`lose_rank == gain_rank` is a legal, pointless swap);
   - `a == num_ranks^2` (`action_noop`): **NOOP**;
   - `a == num_ranks^2 + 1` (`action_kemps`): **KEMPS**, claims that the caller's partner holds four of a kind;
   - `a == num_ranks^2 + 1 + d`, `d = 1..k-1`: **STOP KEMPS d** (CAUGHT), claims that a player of the team of the player `d` seats after the caller (seats `i + d` and `i + d + k`) holds four of a kind. With two teams there is one, `d = 1`, against the opposing team.
@@ -65,7 +65,7 @@ Every game randomises who goes first: there is no start player, and at every ste
 
 Pre-game tokens and signals have separate ranges so that the two vocabularies can differ in size and a network never confuses a private token with a public signal.
 
-**Legal actions** (`get_avail_actions`): only the range of the current step type. Pre-game step: every token. Signal step: every signal. Game step: a swap is legal iff the hand holds a card of `lose_rank` and the centre one of `gain_rank`; NOOP, KEMPS and every STOP KEMPS are always legal (anyone may call at any time; masking calls on the hidden hands would leak them). An action outside the step type's range (masked, so never sampled from a masked policy) counts as no token at a pre-game or signal step and as NOOP at a game step.
+**Legal actions** (`get_avail_actions`): only the range of the current step type, and none once the hand is over. Pre-game step: every token. Signal step: every signal. Game step: a swap is legal iff the hand holds a card of `lose_rank` and the centre one of `gain_rank`; NOOP, KEMPS and every STOP KEMPS are always legal (anyone may call at any time; masking calls on the hidden hands would leak them). An action outside the step type's range (masked, so never sampled from a masked policy) counts as no token at a pre-game or signal step and as NOOP at a game step.
 
 **Pre-game steps.** Each player's token is recorded; nothing else changes. Pre-game tokens are private to the pair: a player's observation holds its own tokens and its partner's, for the whole hand, and never an opponent's. The environment deals no key and gives no meaning to tokens or signals; any convention (for example signals keyed on the pair's tokens) has to be learned.
 
