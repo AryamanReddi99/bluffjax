@@ -47,34 +47,41 @@ A standard 52-card deck is split into three 13-card suits:
 
 ## Environment Rules
 
-### Default configuration: `num_ranks=13`
+### Default configuration: `num_cards=13`, `num_agents=2`
 
-- **Actions**: `num_actions = deck_size = 13`; an action is the index
+- **Actions**: `num_actions = num_cards = 13`; an action is the index
   (0–12) of the card a player bids from their own hand.
   `get_avail_actions` masks out cards already played, and masks
   everything once `state.done` is `True`.
-- **Prize order — shuffled/random each episode** (matches Openspiel's implementation).
+- **Prize order — shuffled/random each episode** (matches OpenSpiel's `points_order="random"`).
 - **Prize value**:
   `prize_value = (state.deck[state.current_round] + 1)`,
   i.e. the revealed prize card's rank is `1..13` (converting the
   0-indexed permutation entry to a 1–13 point value).
-- **Observation** dim `deck_size * 3 = 39` per agent
-  is the concatenation of:
-  - a one-hot of the current round's prize card rank (13 dims);
-  - the observing agent's own played/used cards, as a binary vector (13
-    dims);
-  - one other agent's played/used cards, as a binary vector (13 dims)
+- **Reward**: each round, the sole highest bidder gains the prize value;
+  every player's reward is its own gain minus the mean gain of the other
+  players. With 2 players the return is the final point difference
+  `p_self - p_other`, which is exactly 2× OpenSpiel's
+  `returns_type="point_difference"` (OpenSpiel subtracts the mean over all
+  players). The game is zero-sum for any number of players.
+- **Observation** dim `num_cards * (num_agents + 2) + num_agents` per agent
+  (54 with 13 cards and 2 players), relative to the observer:
+  - a one-hot of the current prize card (13 dims; all zeros once the game is over);
+  - the prize cards already contested, as a binary vector (13 dims);
+  - the cards already bid by each player, as binary vectors (13 dims per
+    player; the observer first, then the following seats);
+  - every player's points, divided by the `num_cards (num_cards + 1) / 2`
+    points in the deck, in the same order.
+- Every bid is revealed after its round, as in OpenSpiel's `imp_info=False`.
 
 
 ## Simplifications vs. Standard/Other-Cited Goofspiel Variants
 
 
-- Hardcoded to 2 players. This deviates from the ossible three-player variant
-  described by Ross.
+- Supports `num_agents >= 2`; the benchmark uses 2 players.
 - **Prize order is randomized every episode - this matches OpenSpiel's default `points_order="random"` but
   is a deliberate simplification relative to the "ascending"/
   "descending" fixed-order variants also supported by OpenSpiel and
   discussed in the literature.
 - **Ties discard the prize rather than splitting its value.**
-- **Not strictly zero-sum / constant-sum.** 
 
