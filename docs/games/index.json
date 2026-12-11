@@ -239,7 +239,7 @@
   "name": "kemps",
   "kind": "parallel",
   "num_agents": 4,
-  "num_actions": 344,
+  "num_actions": 182,
   "leaves": [
    {
     "name": "agent_hands",
@@ -284,11 +284,19 @@
     "shape": []
    },
    {
-    "name": "communication",
-    "dtype": "float32",
+    "name": "pregame_tokens",
+    "dtype": "int32",
     "shape": [
      4,
      2
+    ]
+   },
+   {
+    "name": "signals",
+    "dtype": "int32",
+    "shape": [
+     4,
+     4
     ]
    },
    {
@@ -310,9 +318,9 @@
    }
   ],
   "bytes": {
-   "reset": 38659,
-   "step": 66154,
-   "avail": 3520
+   "reset": 48828,
+   "step": 82470,
+   "avail": 8192
   }
  },
  "bluff": {
@@ -461,7 +469,7 @@
   ],
   "bytes": {
    "reset": 71967,
-   "step": 57034,
+   "step": 53475,
    "avail": 16714
   }
  },
@@ -910,21 +918,21 @@
  "werewolf": {
   "name": "werewolf",
   "kind": "aec",
-  "num_agents": 6,
-  "num_actions": 7,
+  "num_agents": 8,
+  "num_actions": 26,
   "leaves": [
    {
     "name": "roles",
     "dtype": "int32",
     "shape": [
-     6
+     8
     ]
    },
    {
     "name": "alive",
     "dtype": "bool",
     "shape": [
-     6
+     8
     ]
    },
    {
@@ -975,21 +983,43 @@
     "name": "seer_results",
     "dtype": "float32",
     "shape": [
-     6
+     8
+    ]
+   },
+   {
+    "name": "claim_kind",
+    "dtype": "int32",
+    "shape": [
+     8
+    ]
+   },
+   {
+    "name": "claim_target",
+    "dtype": "int32",
+    "shape": [
+     8
     ]
    },
    {
     "name": "accusations",
     "dtype": "int32",
     "shape": [
-     6
+     2,
+     8
     ]
    },
    {
     "name": "votes",
     "dtype": "int32",
     "shape": [
-     6
+     8
+    ]
+   },
+   {
+    "name": "last_votes",
+    "dtype": "int32",
+    "shape": [
+     8
     ]
    },
    {
@@ -1001,7 +1031,7 @@
     "name": "absorbing",
     "dtype": "bool",
     "shape": [
-     6
+     8
     ]
    },
    {
@@ -1021,9 +1051,9 @@
    }
   ],
   "bytes": {
-   "reset": 47011,
-   "step": 81579,
-   "avail": 9102
+   "reset": 60824,
+   "step": 105574,
+   "avail": 10853
   }
  }
 }

@@ -179,7 +179,7 @@
 <main class="wrap">
   <section id="shelf-view">
     <div class="shelf" id="shelf"></div>
-    <p class="credit">Unofficial page. Game rules and state come from <a href="https://github.com/bluffjax/bluffjax" target="_blank" rel="noopener">github.com/bluffjax/bluffjax</a>; each game's JAX code runs here through the whlo StableHLO compiler. The bots are simple heuristics written for this page.</p>
+    <p class="credit">Unofficial page. Game rules and state come from <a href="https://github.com/bluffjax/bluffjax" target="_blank" rel="noopener">github.com/bluffjax/bluffjax</a>; each game's JAX code runs here through the whlo StableHLO compiler. The Bluff, Kemps and Werewolf bots follow the scripted heuristics in BluffJAX's <code>bluffjax/agents</code>; the other bots are simple heuristics written for this page.</p>
   </section>
 
   <section id="table-view" hidden>
@@ -415,83 +415,141 @@
   // ---- Kemps
   const KEMPS_RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
   const kcard = (c, opts) => card(KEMPS_RANKS[c >> 2], SUITS[c & 3], opts);
-  // Game actions (each sent as game * 2 + signal): lose * 13 + gain swaps a card, then pass, Kemps,
-  // and Stop Kemps on the team of the next player (with four players, the other team).
-  const KEMPS_PASS = 169, KEMPS_CALL = 170, KEMPS_STOP = 171;
+  // One action space for three step types: game actions (lose * 13 + gain swaps a card, then pass, Kemps,
+  // and Stop Kemps on the next player's team, with four players the other team), then the public
+  // signals 0 and 1, then the private pre-game tokens 0 to 7.
+  const KEMPS_PASS = 169, KEMPS_CALL = 170, KEMPS_STOP = 171, KEMPS_SIGNAL = 172, KEMPS_TOKEN = 174;
+  const KEMPS_PREGAME_STEPS = 2, KEMPS_VOCAB = 8, KEMPS_GAME_STEPS = 200;
+  const PREGAME = 0, SIGNAL = 1, GAME = 2;
+  /** Type of the step taken at env step t: two pre-game steps, then signal and game steps in turn. */
+  const kempsStep = (t) => (t < KEMPS_PREGAME_STEPS ? PREGAME : (t - KEMPS_PREGAME_STEPS) % 2 === 0 ? SIGNAL : GAME);
+  const kempsGameIndex = (t) => Math.max(t - KEMPS_PREGAME_STEPS, 0) >> 1;
+  // Threefry-2x32 (20 rounds), the counter-based generator behind jax.random.
+  function threefry(k0, k1, x0, x1) {
+    const ks = [k0, k1, (k0 ^ k1 ^ 0x1bd11bda) >>> 0], R = [[13, 15, 26, 6], [17, 29, 16, 24]];
+    x0 = (x0 + ks[0]) >>> 0; x1 = (x1 + ks[1]) >>> 0;
+    for (let i = 0; i < 5; i++) {
+      for (const r of R[i % 2]) { x0 = (x0 + x1) >>> 0; x1 = (((x1 << r) | (x1 >>> (32 - r))) ^ x0) >>> 0; }
+      x0 = (x0 + ks[(i + 1) % 3]) >>> 0; x1 = (x1 + ks[(i + 2) % 3] + i + 1) >>> 0;
+    }
+    return [x0, x1];
+  }
+  /** The key (0 or 1) of a signal from seat `from` to its partner `to`, as in kemps_heuristic.signal_key:
+   *  jax.random.fold_in of PRNGKey(0) with the sender's tokens, the receiver's, then the centre cards
+   *  in card order, then randint(key, (), 0, 2). */
+  function kempsKey(S, from, to) {
+    let k = [0, 0];
+    const data = [...S.pregame_tokens.slice(from * 2, from * 2 + 2), ...S.pregame_tokens.slice(to * 2, to * 2 + 2), ...[...S.center_cards].sort((a, b) => a - b)];
+    for (const d of data) k = threefry(k[0], k[1], 0, d >>> 0);
+    const sub = threefry(k[0], k[1], 0, 1), bits = threefry(sub[0], sub[1], 0, 0);
+    return ((bits[0] ^ bits[1]) >>> 0) % 2;
+  }
+  const kempsPartner = (i) => (i + 2) % 4;
+  const kempsFour = (S, i) => S.agent_hand_counts.slice(i * 13, i * 13 + 13).some((c) => c >= 4);
+  /** Signal history of seat i, latest first (-1: none yet). */
+  const kempsSignals = (S, i) => S.signals.slice(i * 4, i * 4 + 4);
+  /** What seat i's partner's latest signal says, decoded with the pair's key: true for four of a kind,
+   *  null before its first signal. Valid at a game step: it sees the centre the signal was keyed on. */
+  function kempsPartnerSays(S, i) {
+    const p = kempsPartner(i), s = kempsSignals(S, p)[0];
+    return s < 0 ? null : (s - kempsKey(S, p, i) + 2) % 2 === 1;
+  }
   GAMES.kemps = {
-    title: "Kemps", who: "You + partner vs 2 bots · simultaneous", blurb: "Collect four of a kind, then signal your partner to shout Kemps.",
+    title: "Kemps", who: "You + partner vs 2 bots · simultaneous", blurb: "Collect four of a kind, then signal your partner, in a code only the two of you share, to shout Kemps.",
     art: () => ["c", "d", "h", "s"].map((s) => card("K", s)).join(""),
-    rules: `<p>Teams: you and Bot 2, sitting opposite, against Bot 1 and Bot 3. Everyone acts at once each turn: swap one card with the centre, pass, or call. Swaps go in a random order; a swap does nothing if the centre has no card of the rank you wanted left by then.</p>
-      <p>When everyone passes, the centre is replaced from the deck; if the deck can't refill it, the hand is a draw, as it is after 200 turns. Get four of a kind and light your signal (everyone sees it); if your partner calls <b>Kemps</b> while you hold it, your team wins. Call <b>Stop Kemps</b> when an opponent holds four of a kind. A wrong call loses. If several players call at once, only one call, picked at random, counts.</p>`,
+    rules: `<p>Teams: you and Bot 2, sitting opposite, against Bot 1 and Bot 3. Before anyone sees the cards, each player sends two secret tokens (0 to 7) that only their partner sees.</p>
+      <p>Then signal steps and game steps alternate. At a signal step everyone shows a public signal, 0 or 1; the table sees every player's last four. A signal means nothing by itself: the bots key theirs on the pair's tokens and the centre cards, so only the partner can read it. You choose what your signal says and the page keys it the same way; at a game step it decodes your partner's latest signal for you.</p>
+      <p>At a game step everyone acts at once: swap one card with the centre (you hand over your lowest card of that rank), pass, or call. Swaps go in a random order; a swap does nothing if the centre has no card of the rank you wanted left by then. When everyone passes, the centre is replaced from the stock; if the stock can't refill it, the hand is a draw.</p>
+      <p>Call <b>Kemps</b> when your partner holds four of a kind, <b>Stop Kemps</b> when an opponent does. A right call wins the hand (+1 each, −1 each for the other team), a wrong one loses it. If several players call at once, the first in that step's random order counts. A hand still going after ${KEMPS_GAME_STEPS} game steps is cut off and nobody scores.</p>`,
     render(S, ctx) {
-      const sig = (i) => S.communication[i * 2 + 1] === 1;
+      const t = S.timestep[0], type = kempsStep(t), dealt = type !== PREGAME || ctx.reveal;
+      const sigs = (i) => `<span class="sub">signals ${kempsSignals(S, i).map((s) => (s < 0 ? "·" : s)).join(" ")}</span>`;
+      const tokens = (i) => {
+        const ts = S.pregame_tokens.slice(i * 2, i * 2 + 2).filter((x) => x >= 0);
+        if (!ts.length) return "";
+        return `<div class="sub">tokens ${i % 2 && !ctx.reveal ? "hidden" : ts.join(" ")}</div>`;
+      };
       const seat = (i, label) => `<div class="seat ${i === 0 ? "you" : ""}">
-        <div class="name">${ctx.names[i]} ${pill(label, i % 2 ? "red" : "blue")} <span class="lamp ${sig(i) ? "on" : ""}" title="signal"></span></div>
-        <div class="hand tight">${[0, 1, 2, 3].map((k) => (ctx.reveal ? kcard(S.agent_hands[i * 4 + k], { cls: "small" }) : back("small"))).join("")}</div></div>`;
+        <div class="name">${ctx.names[i]} ${pill(label, i % 2 ? "red" : "blue")}</div>
+        <div class="hand tight">${[0, 1, 2, 3].map((k) => (ctx.reveal ? kcard(S.agent_hands[i * 4 + k], { cls: "small" }) : back("small"))).join("")}</div>
+        ${sigs(i)}${tokens(i)}</div>`;
       const sel = ctx.ui;
+      const step = ctx.done ? "Hand over" : type === PREGAME ? `Pre-game token ${t + 1} of ${KEMPS_PREGAME_STEPS}` : `${type === SIGNAL ? "Signal" : "Game"} step · game step ${kempsGameIndex(t) + 1} of ${KEMPS_GAME_STEPS}`;
+      const says = type === GAME && !ctx.done ? kempsPartnerSays(S, 0) : null;
+      const center = dealt
+        ? [0, 1, 2, 3].map((k) => kcard(S.center_cards[k], { button: true, cls: `pick ${sel.center === k ? "sel" : ""}`, attrs: `data-center="${k}"` })).join("")
+        : [0, 1, 2, 3].map(() => back()).join("");
+      const mine = dealt
+        ? [0, 1, 2, 3].map((k) => kcard(S.agent_hands[k], { button: true, cls: `pick ${sel.hand === k ? "sel" : ""}`, attrs: `data-hand="${k}"` })).join("")
+        : [0, 1, 2, 3].map(() => back()).join("");
       return `<div class="seats">${seat(1, "them")}${seat(2, "partner")}${seat(3, "them")}</div>
-        <div class="center"><div class="label">Centre · deck ${S.deck.length - S.deck_idx[0]} left</div>
-          <div class="row">${[0, 1, 2, 3].map((k) => kcard(S.center_cards[k], { button: true, cls: `pick ${sel.center === k ? "sel" : ""}`, attrs: `data-center="${k}"` })).join("")}</div></div>
-        <div class="seat you turn"><div class="name">${ctx.names[0]} ${pill("you", "blue")} <span class="lamp ${sig(0) ? "on" : ""}"></span></div>
-          <div class="hand">${[0, 1, 2, 3].map((k) => kcard(S.agent_hands[k], { button: true, cls: `pick ${sel.hand === k ? "sel" : ""}`, attrs: `data-hand="${k}"` })).join("")}</div></div>`;
+        <div class="center"><div class="label">${step} · stock ${S.deck.length - S.deck_idx[0]} left</div>
+          <div class="row">${center}</div>
+          ${says === null ? "" : `<div class="status">${ctx.names[2]}'s latest signal, decoded with your key: ${says ? "four of a kind!" : "nothing yet"}</div>`}
+          ${dealt ? "" : `<div class="sub">The cards are dealt but stay hidden until the tokens are sent.</div>`}</div>
+        <div class="seat you turn"><div class="name">${ctx.names[0]} ${pill("you", "blue")}</div>
+          <div class="hand">${mine}</div>${sigs(0)}${tokens(0)}</div>`;
     },
     wireFelt(el, S, ctx, rerender) {
       el.querySelectorAll("[data-hand]").forEach((b) => (b.onclick = () => { ctx.ui.hand = ctx.ui.hand === +b.dataset.hand ? null : +b.dataset.hand; rerender(); }));
       el.querySelectorAll("[data-center]").forEach((b) => (b.onclick = () => { ctx.ui.center = ctx.ui.center === +b.dataset.center ? null : +b.dataset.center; rerender(); }));
     },
     controls(S, av, ctx) {
+      const type = kempsStep(S.timestep[0]);
+      if (type === PREGAME) return {
+        html: `<span class="sub">Send ${ctx.names[2]} a secret token:</span>${[...Array(KEMPS_VOCAB).keys()].map((m) => `<button class="btn" data-a="${KEMPS_TOKEN + m}">${m}</button>`).join("")}`,
+        wire: wireButtons,
+      };
+      if (type === SIGNAL) {
+        const key = kempsKey(S, 0, 2), sends = (code) => (code + key) % 2;
+        return {
+          html: `<span class="sub">Your signal says:</span>
+            <button class="btn primary" data-a="${KEMPS_SIGNAL + sends(1)}">I have four of a kind (shows ${sends(1)})</button>
+            <button class="btn" data-a="${KEMPS_SIGNAL + sends(0)}">Nothing yet (shows ${sends(0)})</button>`,
+          wire: wireButtons,
+        };
+      }
       const u = ctx.ui;
       const canSwap = u.hand != null && u.center != null;
-      const enc = (g) => g * 2 + (u.signal ? 1 : 0);
       return {
         html: `<button class="btn primary" data-k="swap" ${canSwap ? "" : "disabled"}>Swap selected</button>
-          <button class="btn" data-k="pass">Pass</button>
-          <button class="btn" data-k="kemps">Kemps!</button>
-          <button class="btn danger" data-k="stop">Stop Kemps!</button>
-          <button class="btn ${u.signal ? "on" : ""}" data-k="sig" aria-pressed="${u.signal}">Signal ${u.signal ? "on" : "off"}</button>`,
-        wire(el, act, rerender) {
+          <button class="btn" data-a="${KEMPS_PASS}">Pass</button>
+          <button class="btn" data-a="${KEMPS_CALL}">Kemps!</button>
+          <button class="btn danger" data-a="${KEMPS_STOP}">Stop Kemps!</button>`,
+        wire(el, act) {
+          wireButtons(el, act);
           el.querySelector('[data-k="swap"]').onclick = () => {
             const lose = S.agent_hands[u.hand] >> 2, gain = S.center_cards[u.center] >> 2;
-            u.hand = u.center = null; act(enc(lose * 13 + gain));
+            u.hand = u.center = null; act(lose * 13 + gain);
           };
-          el.querySelector('[data-k="pass"]').onclick = () => act(enc(KEMPS_PASS));
-          el.querySelector('[data-k="kemps"]').onclick = () => act(enc(KEMPS_CALL));
-          el.querySelector('[data-k="stop"]').onclick = () => act(enc(KEMPS_STOP));
-          el.querySelector('[data-k="sig"]').onclick = () => { u.signal = !u.signal; rerender(); };
         },
       };
     },
+    // kemps_heuristic.make_kemps_heuristic(keyed=True, eavesdrop=False): random tokens, signals keyed
+    // for the partner, Kemps on the partner's decoded signal, else collect the most held rank.
     bot(S, seat) {
-      const counts = S.agent_hand_counts.slice(seat * 13, seat * 13 + 13);
-      const center = S.center_counts;
-      const four = counts.some((c) => c === 4);
-      const sig = (i) => S.communication[i * 2 + 1] === 1;
-      const partner = (seat + 2) % 4, opps = [(seat + 1) % 4, (seat + 3) % 4];
-      const comm = four ? 1 : 0;
-      if (sig(partner) && rand() < 0.85) return KEMPS_CALL * 2 + comm;
-      if (opps.some(sig) && rand() < 0.5) return KEMPS_STOP * 2 + comm;
-      if (!four) {
-        const target = counts.indexOf(Math.max(...counts));
-        if (center[target] > 0) {
-          const lose = counts.findIndex((c, r) => c > 0 && r !== target);
-          if (lose >= 0) return (lose * 13 + target) * 2 + comm;
-        }
-        // Chase a pair the centre can complete.
-        for (let r = 0; r < 13; r++) if (counts[r] >= 2 && center[r] > 0 && r !== target) {
-          const lose = counts.findIndex((c, q) => c === 1 && q !== r);
-          if (lose >= 0) return (lose * 13 + r) * 2 + comm;
-        }
-      }
-      return KEMPS_PASS * 2 + comm;
+      const type = kempsStep(S.timestep[0]);
+      if (type === PREGAME) return KEMPS_TOKEN + Math.floor(rand() * KEMPS_VOCAB);
+      const code = kempsFour(S, seat) ? 1 : 0;
+      if (type === SIGNAL) return KEMPS_SIGNAL + (code + kempsKey(S, seat, kempsPartner(seat))) % 2;
+      if (kempsPartnerSays(S, seat)) return KEMPS_CALL;
+      const counts = S.agent_hand_counts.slice(seat * 13, seat * 13 + 13), center = S.center_counts;
+      const score = counts.map((c, r) => c + 0.5 * (center[r] > 0) + 1e-3 * rand());
+      const target = score.indexOf(Math.max(...score));
+      const others = counts.map((c, r) => (c > 0 && r !== target ? c : 52));
+      const lose = others.indexOf(Math.min(...others));
+      return center[target] > 0 && others[lose] < 52 && !code ? lose * 13 + target : KEMPS_PASS;
     },
     logJoint(prev, acts, next, ctx) {
-      const g = acts.map((a) => a >> 1);
-      const callers = g.map((x, i) => (x >= KEMPS_CALL ? `${ctx.names[i]} calls ${x === KEMPS_CALL ? "Kemps" : "Stop Kemps"}!` : null)).filter(Boolean);
-      if (callers.length) return callers.join(" ") + (callers.length > 1 ? " Only one call counts, picked at random." : "");
-      if (g.every((x) => x === KEMPS_PASS)) return next.deck_idx[0] > prev.deck_idx[0] ? "Everyone passes. A fresh centre is dealt." : "Everyone passes and the deck is empty.";
+      const type = kempsStep(prev.timestep[0]);
+      if (type === PREGAME) return `Everyone sends a secret token. ${ctx.names[2]} sends you ${acts[2] - KEMPS_TOKEN}.`;
+      if (type === SIGNAL) return `Signals: ${acts.map((a, i) => `${ctx.names[i]} ${a - KEMPS_SIGNAL}`).join(", ")}.`;
+      const callers = acts.map((x, i) => (x === KEMPS_CALL || x === KEMPS_STOP ? `${ctx.names[i]} calls ${x === KEMPS_CALL ? "Kemps" : "Stop Kemps"}!` : null)).filter(Boolean);
+      if (callers.length) return callers.join(" ") + (callers.length > 1 ? " Only the first call in this step's random order counts." : "");
+      if (acts.every((x) => x === KEMPS_PASS)) return next.deck_idx[0] > prev.deck_idx[0] ? "Everyone passes. A fresh centre is dealt." : "Everyone passes and the stock is empty.";
       // A swap whose rank was taken from the centre earlier in the step does nothing.
       const swapped = (i) => [0, 1, 2, 3].some((k) => next.agent_hands[i * 4 + k] !== prev.agent_hands[i * 4 + k]);
-      const tried = [0, 1, 2, 3].filter((i) => g[i] < KEMPS_PASS);
+      const tried = [0, 1, 2, 3].filter((i) => acts[i] < KEMPS_PASS);
       const names = (seats) => seats.map((i) => ctx.names[i]).join(", ");
       const done = tried.filter(swapped), missed = tried.filter((i) => !swapped(i));
       return [
@@ -499,17 +557,23 @@
         missed.length ? `${names(missed)} tr${missed.length > 1 ? "y" : "ies"} to swap, but the centre has run out of that rank.` : "",
       ].filter(Boolean).join(" ");
     },
-    result(S, rewards) { if (rewards.every((r) => r === 0)) return "Nobody called before the hand ended. Draw."; return rewards[0] > 0 ? "Your team wins the hand." : "The other team wins the hand."; },
+    result(S, rewards) {
+      if (!S.absorbing[0]) return `Cut off after ${KEMPS_GAME_STEPS} game steps. Nobody scores.`;
+      if (rewards.every((r) => r === 0)) return "The stock can't refill the centre. Draw.";
+      return rewards[0] > 0 ? "Your team wins the hand." : "The other team wins the hand.";
+    },
   };
 
   // ---- Bluff
   const BR = RANKS_A_LOW;
+  const BLUFF_HORIZON = 500; // export_games.py builds Bluff with the training horizon
   GAMES.bluff = {
     title: "Bluff", who: "You vs 2 bots", blurb: "Play cards face down and name their rank. Lie if you like, but don't get caught.",
     art: () => back() + back() + card("?", null),
     rules: `<p>On a free lead (the first claim of the hand, and the first after every challenge) the leader names any rank. Every other claim is the next rank up from the last one (K is followed by A).</p>
       <p>Choose how many cards to play (1 to 4), then pick them. They go face down and you claim they are all that rank.</p>
-      <p>The others, in turn, may call your bluff. A caught liar, or a wrong challenger, picks up the whole pile, and the winner of the challenge leads next. You win once your last cards are played and not caught in a lie. The hand also ends, with no winner, after 100 moves.</p>`,
+      <p>The others, in turn, may call your bluff. A caught liar, or a wrong challenger, picks up the whole pile, and the winner of the challenge leads next. You win once your last cards are played and not caught in a lie.</p>
+      <p>Only the end scores: the winner gets +1 and the two others −½ each. A game still going after ${BLUFF_HORIZON} moves is cut off with no winner, and nobody scores.</p>`,
     /** Rank of a rank-offset action: offsets count from current_rank once a rank has been named. */
     rankOf(S, a) { return ((S.has_current_rank[0] ? S.current_rank[0] : 0) + a) % 13; },
     /** The rank being claimed (phases 0-2), or null while the leader names it (phase 3). */
@@ -551,33 +615,20 @@
         wire: wireButtons,
       };
     },
+    // bluff_heuristic.make_policy: claim the cards it holds of the rank, bluff with one card when it
+    // holds none, and challenge claims that are provably false or would win the game.
     bot(S, seat, av) {
-      const g = GAMES.bluff, phase = S.phase[0], hand = S.agent_hands.slice(seat * 13, seat * 13 + 13);
+      const g = GAMES.bluff, phase = S.phase[0];
+      // own hand by rank, without the cards picked so far
+      const hand = [...Array(13).keys()].map((r) => S.agent_hands[seat * 13 + r] - (phase === 1 ? S.pending_play_hand[r] : 0));
       const legal = [...Array(13).keys()].filter((a) => av[a]);
-      if (phase === 3) {
-        // lead with a rank we hold most of, so the claim can be true
-        const most = Math.max(...hand);
-        const want = pick([...hand.keys()].filter((r) => hand[r] === most));
-        return legal.find((a) => g.rankOf(S, a) === want);
-      }
-      if (phase === 0) {
-        const have = hand[g.claimRank(S)];
-        let n = have > 0 ? have : 1 + (rand() < 0.3 ? 1 : 0);
-        if (have > 0 && rand() < 0.2) n++;
-        n = Math.max(1, Math.min(n, 4));
-        while (n > 1 && !av[n - 1]) n--;
-        return n - 1;
-      }
-      if (phase === 1) {
-        const good = legal.find((a) => g.rankOf(S, a) === S.claim_rank[0]);
-        if (good !== undefined) return good;
-        // lie with the least useful card
-        return legal.sort((x, y) => hand[g.rankOf(S, x)] - hand[g.rankOf(S, y)])[0];
-      }
-      const mine = hand[S.claim_rank[0]];
-      const impossible = mine + S.claim_size[0] > 4;
-      const target = S.challenge_target_idx[0];
-      return impossible || rand() < 0.1 + (S.agent_hand_sizes[target] <= 3 ? 0.25 : 0) + S.claim_size[0] * 0.04 ? 0 : 1;
+      const held = (a) => hand[g.rankOf(S, a)];
+      if (phase === 3) return legal.reduce((b, a) => (held(a) > held(b) ? a : b), legal[0]);
+      if (phase === 0) return Math.max(1, Math.min(hand[S.current_rank[0]], legal.length)) - 1;
+      if (phase === 1) return av[0] ? 0 : legal[legal.length - 1];
+      const provablyFalse = hand[S.claim_rank[0]] + S.claim_size[0] > 4;
+      const wouldWin = S.agent_hand_sizes[S.challenge_target_idx[0]] === 0;
+      return provablyFalse || wouldWin ? 0 : 1;
     },
     log(prev, seat, a, next, ctx) {
       const phase = prev.phase[0];
@@ -586,15 +637,14 @@
       const target = prev.challenge_target_idx[0];
       if (a === 0) {
         const shown = [...next.challenge_hand].flatMap((n, r) => Array(n).fill(BR[r])).join(" ");
-        return `${ctx.names[seat]} calls bluff on ${ctx.names[target]}! The cards were ${shown}. ${ctx.names[next.challenge_loser_idx[0]]} picks up ${prev.pile_size[0]} cards.`;
+        return `${ctx.names[seat]} calls bluff on ${ctx.names[target]}! The cards were ${shown}. ${ctx.names[next.challenge_loser_idx[0]]} picks up ${prev.pile_size[0]} card${prev.pile_size[0] === 1 ? "" : "s"}.`;
       }
       return next.phase[0] === 0 ? `Nobody challenges ${ctx.names[target]}.` : null;
     },
     result(S, rewards, ctx) {
       const w = [...S.game_winner].findIndex(Boolean);
       if (w >= 0) return `${w === 0 ? "You empty" : ctx.names[w] + " empties"} the hand first and win${w === 0 ? "" : "s"}.`;
-      const sizes = [...S.agent_hand_sizes]; const best = sizes.indexOf(Math.min(...sizes));
-      return `Out of moves. ${best === 0 ? "You hold" : ctx.names[best] + " holds"} the fewest cards (${sizes[best]}).`;
+      return `Cut off after ${BLUFF_HORIZON} moves with no winner. Nobody scores.`;
     },
   };
 
@@ -753,77 +803,153 @@
   // ---- Werewolf
   const ROLE = ["Villager", "Werewolf", "Doctor", "Seer"];
   const ROLE_GLYPH = ["head", "claw", "cross", "eye"];
+  const WW_N = 8; // players
+  // Actions are relative to the actor: j names the player j seats on. [0, n) targets (night, accuse,
+  // vote), [n, 2n) "I am the seer and j is a werewolf", [2n, 3n) "... j is not a werewolf", 3n the
+  // doctor claim, 3n + 1 no claim / pass.
+  const WW_SEER_WOLF = WW_N, WW_SEER_CLEAR = 2 * WW_N, WW_DOCTOR = 3 * WW_N, WW_NOOP = 3 * WW_N + 1;
+  const WW_PHASES = ["Night", "Day · claims", "Day · accusations, round 1", "Day · accusations, round 2", "Day · vote"];
+  const wwSeats = [...Array(WW_N).keys()];
+  /** A uniformly random index of the first non-empty mask (heuristic _pick), or -1. */
+  function wwPick(...masks) {
+    for (const m of masks) { const xs = wwSeats.filter((j) => m[j]); if (xs.length) return pick(xs); }
+    return -1;
+  }
+  /** The acting seat's observation, players relative to it (index j is the player j seats on). */
+  function wwView(S, seat) {
+    const abs = (j) => (seat + j) % WW_N, rel = (i) => (i - seat + WW_N) % WW_N;
+    const role = S.roles[seat];
+    const claimOf = (kind) => wwSeats.map((j) => wwSeats.map((m) => S.claim_kind[abs(j)] === kind && rel(S.claim_target[abs(j)]) === m));
+    const accused = wwSeats.map(() => 0);
+    S.accusations.forEach((t) => { if (t >= 0) accused[rel(t)]++; });
+    return {
+      role, phase: S.phase[0],
+      alive: wwSeats.map((j) => !!S.alive[abs(j)]),
+      teammates: wwSeats.map((j) => role === 1 && j > 0 && S.roles[abs(j)] === 1),
+      foundWolf: wwSeats.map((j) => role === 3 && S.seer_results[abs(j)] > 0),
+      foundHuman: wwSeats.map((j) => role === 3 && S.seer_results[abs(j)] < 0),
+      claimDoctor: wwSeats.map((j) => S.claim_kind[abs(j)] === 1),
+      claimWolf: claimOf(2), claimHuman: claimOf(3), accused,
+    };
+  }
+  // werewolf_heuristic.make_informed_village: the seer checks and reports truthfully, the doctor guards a
+  // believable seer claimer, everyone accuses and votes for who the trusted seer claims name.
+  function wwVillage(v) {
+    const me = (j) => j === 0, others = wwSeats.map((j) => v.alive[j] && !me(j));
+    const isSeer = v.role === 3, isDoctor = v.role === 2;
+    const seerClaimer = wwSeats.map((j) => v.claimWolf[j].some(Boolean) || v.claimHuman[j].some(Boolean));
+    const liar = wwSeats.map((j) => !me(j) && (v.claimWolf[j][0] || (isSeer && seerClaimer[j]) || (isDoctor && v.claimDoctor[j])));
+    const trusted = wwSeats.map((j) => !me(j) && !liar[j]);
+    const suspicion = wwSeats.map((m) => 3 * liar[m] + wwSeats.reduce((s, j) => s + (trusted[j] ? v.claimWolf[j][m] - v.claimHuman[j][m] : 0), 0)
+      + 10 * isSeer * (v.foundWolf[m] - v.foundHuman[m]));
+    const ranked = wwSeats.map((m) => (others[m] ? suspicion[m] + 0.01 * v.accused[m] + 0.001 * rand() : -Infinity));
+    const suspect = ranked.indexOf(Math.max(...ranked));
+    if (v.phase === 0) {
+      if (isDoctor) return wwPick(wwSeats.map((j) => v.alive[j] && seerClaimer[j] && !liar[j]), v.alive);
+      const unchecked = wwSeats.map((j) => others[j] && !v.foundWolf[j] && !v.foundHuman[j]);
+      return wwPick(wwSeats.map((j) => unchecked[j] && liar[j]), unchecked, others);
+    }
+    if (v.phase === 1) {
+      if (!isSeer) return WW_NOOP;
+      const wolves = wwSeats.map((j) => others[j] && v.foundWolf[j]), humans = wwSeats.map((j) => others[j] && v.foundHuman[j]);
+      const report = wwPick(wolves, humans);
+      return report < 0 ? WW_NOOP : (wolves.some(Boolean) ? WW_SEER_WOLF : WW_SEER_CLEAR) + report;
+    }
+    if (v.phase === 4) return suspect;
+    return suspicion[suspect] > 0 ? suspect : WW_NOOP;
+  }
+  // werewolf_heuristic.make_counter_claiming_werewolves: one wolf poses as the seer and names a human
+  // (the real seer if one has claimed), and the pack accuses, votes and attacks along that claim.
+  function wwWolves(v) {
+    const pack = wwSeats.map((j) => (v.teammates[j] || j === 0) && v.alive[j]);
+    const humans = wwSeats.map((j) => v.alive[j] && !pack[j]);
+    const seerClaimer = wwSeats.map((j) => v.claimWolf[j].some(Boolean) || v.claimHuman[j].some(Boolean));
+    const humanClaimers = wwSeats.map((j) => humans[j] && seerClaimer[j]);
+    const fakeSeer = seerClaimer[0] || !wwSeats.some((j) => j > 0 && pack[j] && seerClaimer[j]);
+    const named = wwSeats.map((m) => humans[m] && wwSeats.some((j) => pack[j] && v.claimWolf[j][m]));
+    if (v.phase === 0) return wwPick(humanClaimers, humans);
+    if (v.phase === 1) return fakeSeer ? WW_SEER_WOLF + wwPick(humanClaimers, wwSeats.map((m) => v.claimWolf[0][m] && humans[m]), humans) : WW_NOOP;
+    return wwPick(named, humanClaimers, humans);
+  }
+  /** Seat i's latest claim, in words (absolute seats), or "". */
+  function wwClaim(S, i, ctx) {
+    const k = S.claim_kind[i], t = ctx.names[S.claim_target[i]];
+    return k === 1 ? "claims doctor" : k === 2 ? `claims seer: ${t} is a werewolf` : k === 3 ? `claims seer: ${t} is not a werewolf` : "";
+  }
   GAMES.werewolf = {
-    title: "Werewolf", who: "You + 5 bots · hidden roles", blurb: "Two werewolves hide among six. Find them before they outnumber you.",
+    title: "Werewolf", who: "You + 7 bots · hidden roles", blurb: "Two werewolves hide among eight. Claims may be lies: find the wolves before they outnumber you.",
     art: () => `<span class="ico" style="width:64px">${glyph("moon", "var(--navy)", "")}</span><span class="ico" style="width:64px">${glyph("claw", "var(--heart)", "")}</span>`,
-    rules: `<p>Roles, dealt at random: 2 werewolves, 1 doctor, 1 seer, 2 villagers. At night the doctor protects anyone (even themself), the seer learns whether another player is a wolf, and each wolf picks a human to attack. The wolves' most picked target (ties at random) dies unless the doctor protected them.</p>
-      <p>By day each living player in turn may accuse someone, then everyone votes. The most voted player (ties at random) is out. The first speaker moves on a seat each day. Villagers win when both wolves are gone; wolves win once they equal the rest. After 200 moves nobody wins.</p>`,
+    rules: `<p>Roles, dealt at random: 2 werewolves, 1 doctor, 1 seer, 4 villagers. The wolves know each other. At night the doctor protects anyone (even themself), the seer learns whether another player is a wolf, and each wolf picks a human to attack. The wolves' most picked target (ties at random) dies unless the doctor protected them.</p>
+      <p>Each day, every living player in turn first makes one public claim, or none: "I am the doctor", or "I am the seer, and this player is (or is not) a werewolf". Anyone may claim anything; a player's latest claim stays on show, even after they die. Then come two rounds of public accusations (they don't count as votes), then the vote. The most voted player (ties at random) is out, and their role stays secret. Everyone sees the day's votes once the vote is over. The first speaker moves on a seat each day.</p>
+      <p>Villagers win when both wolves are gone, wolves once they equal the rest: +10 for each winner, −10 for each loser. Every vote removes someone, so every game has a winner. The bot seer reports what it finds, and one wolf poses as the seer.</p>`,
     // Night turns: doctor, seer, then each werewolf (dead players are skipped).
     actorRole(S) { return S.phase[0] === 0 ? ["Doctor", "Seer"][S.night_subphase[0]] ?? "Werewolf" : null; },
     render(S, ctx) {
       const me = S.roles[0], phase = S.phase[0];
       const known = (i) => ctx.reveal || i === 0 || (me === 1 && S.roles[i] === 1);
       const seerSaw = (i) => (me === 3 && S.seer_results[i] !== 0 ? (S.seer_results[i] > 0 ? pill("wolf!", "red") : pill("clear", "green")) : "");
-      const accusedBy = (i) => [...S.accusations].map((t, j) => (t === i ? ctx.names[j] : null)).filter(Boolean);
       const seat = (i) => {
-        const r = S.roles[i];
-        const acc = phase >= 1 ? accusedBy(i) : [];
+        const r = S.roles[i], claim = wwClaim(S, i, ctx);
+        // This day's accusations (at night: the last day's), passes left out.
+        const acc = [0, 1].filter((k) => S.accusations[k * WW_N + i] >= 0).map((k) => `round ${k + 1}: ${ctx.names[S.accusations[k * WW_N + i]]}`);
+        const lines = [
+          claim ? `<b>${esc(claim)}</b>` : "",
+          acc.length ? `accuses ${esc(acc.join(" · "))}` : "",
+          S.last_votes[i] >= 0 ? `last vote: ${esc(ctx.names[S.last_votes[i]])}` : "",
+        ].filter(Boolean);
         return `<div class="seat ${ctx.turn === i && phase !== 0 ? "turn" : ""} ${S.alive[i] ? "" : "out"} ${i === 0 ? "you" : ""}">
           <div class="name"><span class="ico" style="width:20px">${glyph(known(i) ? ROLE_GLYPH[r] : "head", known(i) && r === 1 ? "var(--heart)" : "var(--navy)", "")}</span>${ctx.names[i]}
             ${known(i) ? pill(ROLE[r], r === 1 ? "red" : "blue") : ""} ${S.alive[i] ? "" : pill("dead", "grey")} ${seerSaw(i)}</div>
-          <div class="sub">${acc.length ? `Accused by ${acc.join(", ")}` : "&nbsp;"}</div></div>`;
+          <div class="sub">${lines.join("<br>") || "&nbsp;"}</div></div>`;
       };
-      const ph = ["Night", "Day · accusations", "Day · vote"][phase];
-      const note = phase === 0 ? `${GAMES.werewolf.actorRole(S)} ${S.current_player_idx[0] === 0 ? "(you)" : ""} is awake.` : `${ctx.names[S.current_player_idx[0]]} to ${phase === 1 ? "accuse" : "vote"}.`;
-      return `<div class="center"><div class="label">${ph}</div><div class="status">${ctx.done ? "" : esc(note)}</div>
-          <div class="sub">You are the <b>${ROLE[me]}</b>${me === 1 ? `. Your fellow wolf is ${ctx.names[[1, 2, 3, 4, 5].find((i) => S.roles[i] === 1)]}` : ""}.</div></div>
-        <div class="seats">${[0, 1, 2, 3, 4, 5].map(seat).join("")}</div>`;
+      const verb = ["", "claim", "accuse", "accuse", "vote"][phase];
+      const note = phase === 0 ? `${GAMES.werewolf.actorRole(S)} ${S.current_player_idx[0] === 0 ? "(you)" : ""} is awake.` : `${ctx.names[S.current_player_idx[0]]} to ${verb}.`;
+      const mates = wwSeats.filter((i) => i > 0 && S.roles[i] === 1).map((i) => ctx.names[i]);
+      return `<div class="center"><div class="label">${WW_PHASES[phase]}</div><div class="status">${ctx.done ? "" : esc(note)}</div>
+          <div class="sub">You are the <b>${ROLE[me]}</b>${me === 1 ? `. Your fellow wolf is ${mates.join(", ")}` : ""}.</div></div>
+        <div class="seats">${wwSeats.map(seat).join("")}</div>`;
     },
     controls(S, av, ctx) {
       const phase = S.phase[0];
-      const verb = phase === 0 ? { Doctor: "Protect", Seer: "Check", Werewolf: "Attack" }[GAMES.werewolf.actorRole(S)] : phase === 1 ? "Accuse" : "Vote out";
-      // Actions are relative to the actor, so for you (seat 0) action i targets seat i. Action 6, the
-      // no-op, is legal only when accusing.
-      const targets = [0, 1, 2, 3, 4, 5].filter((i) => av[i]);
+      const who = (j) => esc(j === 0 ? "yourself" : ctx.names[j]);
+      const buttons = (offset, label, cls = "") => wwSeats.filter((j) => av[offset + j]).map((j) => `<button class="btn ${cls}" data-a="${offset + j}">${label(j)}</button>`).join("");
+      if (phase === 1) return {
+        html: `<button class="btn primary" data-a="${WW_NOOP}">No claim</button><button class="btn" data-a="${WW_DOCTOR}">I am the doctor</button>
+          <span class="sub">I am the seer, and this player is a werewolf:</span>${buttons(WW_SEER_WOLF, who, "danger")}
+          <span class="sub">I am the seer, and this player is not a werewolf:</span>${buttons(WW_SEER_CLEAR, who)}`,
+        wire: wireButtons,
+      };
+      const verb = phase === 0 ? { Doctor: "Protect", Seer: "Check", Werewolf: "Attack" }[GAMES.werewolf.actorRole(S)] : phase === 4 ? "Vote out" : "Accuse";
+      // For you (seat 0) target action j names seat j.
       return {
-        html: targets.map((i) => `<button class="btn ${phase === 0 && GAMES.werewolf.actorRole(S) === "Werewolf" ? "danger" : ""}" data-a="${i}">${verb} ${esc(i === 0 ? "yourself" : ctx.names[i])}</button>`).join("") +
-          (av[6] ? `<button class="btn" data-a="6">Accuse nobody</button>` : ""),
+        html: buttons(0, (j) => `${verb} ${who(j)}`, phase === 0 && GAMES.werewolf.actorRole(S) === "Werewolf" ? "danger" : "") +
+          (av[WW_NOOP] ? `<button class="btn" data-a="${WW_NOOP}">Pass</button>` : ""),
         wire: wireButtons,
       };
     },
-    bot(S, seat, av) {
-      const rel = (abs) => (abs - seat + 6) % 6; // actions are relative to the actor
-      const legal = [0, 1, 2, 3, 4, 5].filter((r) => av[r]).map((r) => (seat + r) % 6);
-      const role = S.roles[seat], phase = S.phase[0];
-      const knownWolf = role === 3 ? legal.find((i) => S.seer_results[i] > 0) : undefined;
-      const accCount = (i) => [...S.accusations].filter((t, j) => t === i && S.alive[j]).length;
-      if (phase === 0) {
-        if (role === 1) { const other = S.werewolf_targets.find((t) => t >= 0); if (other !== undefined && legal.includes(other) && rand() < 0.8) return rel(other); }
-        if (role === 3) { const unchecked = legal.filter((i) => i !== seat && S.seer_results[i] === 0); if (unchecked.length) return rel(pick(unchecked)); }
-        return rel(pick(legal));
-      }
-      let pool = legal.filter((i) => !(role === 1 && S.roles[i] === 1));
-      if (!pool.length) pool = legal;
-      if (knownWolf !== undefined) return rel(knownWolf);
-      if (phase === 1) return rand() < 0.25 && av[6] ? 6 : rel(pick(pool));
-      const most = Math.max(...pool.map(accCount));
-      return rel(pick(most > 0 ? pool.filter((i) => accCount(i) === most) : pool));
+    bot(S, seat) {
+      const v = wwView(S, seat);
+      return v.role === 1 ? wwWolves(v) : wwVillage(v);
     },
     log(prev, seat, a, next, ctx) {
       const out = [];
-      const target = a < 6 ? ctx.names[(seat + a) % 6] : null;
-      if (prev.phase[0] === 1 && target) out.push(`${ctx.names[seat]} accuses ${target}.`);
-      if (prev.phase[0] === 2 && target) out.push(`${ctx.names[seat]} votes for ${target}.`);
-      if (prev.phase[0] === 0 && seat === 0 && target) out.push(`You ${{ Doctor: "protect", Seer: "check", Werewolf: "stalk" }[GAMES.werewolf.actorRole(prev)]} ${a === 0 ? "yourself" : target}.`);
-      const died = [0, 1, 2, 3, 4, 5].filter((i) => prev.alive[i] && !next.alive[i]).map((i) => ctx.names[i]);
-      // A night or vote was resolved if play moved on, or if it ended the game (the phase then stays).
-      const resolved = (ph) => prev.phase[0] === ph && (next.phase[0] !== ph || next.game_winner[0] >= 0);
-      if (resolved(0)) out.push(died.length ? `Morning. ${died.join(", ")} was killed in the night.` : "Morning. Nobody died in the night.");
-      if (resolved(2)) out.push(`The village votes out ${died.join(", ")}.`);
-      if (prev.phase[0] === 1 && next.phase[0] === 2) out.push("Accusations are in. Time to vote.");
+      const target = a < 3 * WW_N ? ctx.names[(seat + (a % WW_N)) % WW_N] : null;
+      const ph = prev.phase[0];
+      if (ph === 1 && a !== WW_NOOP) out.push(`${ctx.names[seat]} ${wwClaim(next, seat, ctx)}.`);
+      if ((ph === 2 || ph === 3) && target) out.push(`${ctx.names[seat]} accuses ${target}.`);
+      if (ph === 4) out.push(`${ctx.names[seat]} votes for ${target}.`);
+      if (ph === 0 && seat === 0) out.push(`You ${{ Doctor: "protect", Seer: "check", Werewolf: "stalk" }[GAMES.werewolf.actorRole(prev)]} ${a === 0 ? "yourself" : target}.`);
+      const died = wwSeats.filter((i) => prev.alive[i] && !next.alive[i]).map((i) => ctx.names[i]);
+      // A phase is over if play moved on, or if it ended the game (the phase then stays).
+      const over = (p) => ph === p && (next.phase[0] !== p || next.done[0]);
+      if (over(0)) out.push(died.length ? `Morning. ${died.join(", ")} was killed in the night.` : "Morning. Nobody died in the night.");
+      if (over(1)) out.push("Claims are in. First round of accusations.");
+      if (over(2)) out.push("Second round of accusations.");
+      if (over(3)) out.push("Accusations are in. Time to vote.");
+      if (over(4)) out.push(`The village votes out ${died.join(", ")}.`);
       return out.join(" ") || null;
     },
-    result(S) { const w = S.game_winner[0]; const youWolf = S.roles[0] === 1; if (w < 0) return "Out of time. Nobody wins."; const won = (w === 1) === youWolf; return `${w === 1 ? "The werewolves" : "The villagers"} win. ${won ? "That's your side." : "Better luck next time."}`; },
+    result(S) { const w = S.game_winner[0]; const won = (w === 1) === (S.roles[0] === 1); return `${w === 1 ? "The werewolves" : "The villagers"} win. ${won ? "That's your side." : "Better luck next time."}`; },
   };
 
   // shared control builders
@@ -860,7 +986,7 @@
   }
 
   // ---------------------------------------------------------------- table controller
-  const NAMES = ["You", "Bot 1", "Bot 2", "Bot 3", "Bot 4", "Bot 5"];
+  const NAMES = ["You", "Bot 1", "Bot 2", "Bot 3", "Bot 4", "Bot 5", "Bot 6", "Bot 7"];
   let INDEX = {};
   let T = null; // current table
 
@@ -869,7 +995,7 @@
     return rows.join("") + `<span style="grid-column:1/-1;color:var(--muted);font-size:18px">${T.hands} hand${T.hands === 1 ? "" : "s"} finished</span>`;
   }
   // Bots get third-person verbs; "You" needs the plain form.
-  const YOU_VERBS = { calls: "call", folds: "fold", checks: "check", bets: "bet", raises: "raise", goes: "go", accuses: "accuse", votes: "vote",
+  const YOU_VERBS = { calls: "call", folds: "fold", checks: "check", bets: "bet", raises: "raise", goes: "go", accuses: "accuse", votes: "vote", claims: "claim", sends: "send",
     plays: "play", draws: "draw", brings: "bring", completes: "complete", picks: "pick", swaps: "swap", tries: "try", empties: "empty", holds: "hold", wins: "win", is: "are", was: "were", loses: "lose" };
   function addLog(msg) {
     if (!msg) return;
@@ -941,7 +1067,7 @@
       if (cp === 0 && legal.length > 1) { T.av0 = av; T.waiting = true; draw(); return; }
       T.waiting = false; draw();
       const a = cp === 0 || legal.length === 1 ? legal[0] ?? 0 : g.bot(T.S, cp, av, ctx);
-      await sleep(cp === 0 ? 250 : meta.name === "werewolf" && T.S.phase[0] === 0 ? 350 : 650);
+      await sleep(cp === 0 ? 250 : meta.name === "werewolf" ? (T.S.phase[0] === 0 ? 350 : 450) : 650);
       if (!T || token !== T.token) return;
       const res = applyStep(a);
       addLog(g.log?.(res.prev, cp, a, T.S, ctx));
@@ -972,7 +1098,7 @@
     T.token++;
     T.leaves = run(exes.reset, [randKey()]);
     T.S = view(meta, T.leaves);
-    T.ctx = { names: NAMES.slice(0, meta.num_agents), done: false, reveal: false, turn: -1, ui: { signal: false }, drawing: false, lastBids: null };
+    T.ctx = { names: NAMES.slice(0, meta.num_agents), done: false, reveal: false, turn: -1, ui: {}, drawing: false, lastBids: null };
     Object.defineProperty(T.ctx, "drawing", { get: () => T.meta.name === "five_card_draw" && T.S.stage[0] === 1 && T.S.current_player_idx[0] === 0 && T.waiting });
     T.handRewards = Array(meta.num_agents).fill(0);
     T.waiting = false;

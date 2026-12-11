@@ -16,8 +16,9 @@ cd docs && uv run python -m http.server 8000
 # open http://localhost:8000/        (deep link to a game: /#werewolf)
 ```
 
-You always sit in seat 0. The other seats are simple heuristic bots in
-`index.html`, not trained policies.
+You always sit in seat 0. The other seats are heuristic bots in `index.html`,
+not trained policies. The Bluff, Kemps and Werewolf bots are ports of the JAX
+heuristics in `bluffjax/agents/`; the other bots were written for this page.
 
 ## Files
 
@@ -39,7 +40,9 @@ cd docs
 JAX_PLATFORMS=cpu uv run python export_games.py          # all games, or: ... kuhn_poker bluff
 ```
 
-Then check the exports still match JAX:
+A game whose demo needs constructor arguments other than the defaults lists
+them in `ENV_KWARGS` in `export_games.py` (Bluff uses the training horizon of
+500). Then check the exports still match JAX:
 
 ```sh
 uv run python verify/make_ref.py kuhn_poker 400   # JAX rollout with random legal actions

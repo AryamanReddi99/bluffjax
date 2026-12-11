@@ -38,9 +38,13 @@ from bluffjax.environments.env import ParallelEnv  # noqa: E402
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "games"
 
+# Constructor arguments that differ from the environment defaults. Bluff uses
+# the training horizon: most games outlast the default of 100 steps.
+ENV_KWARGS = {"bluff": {"horizon": 500}}
+
 
 def export_game(name):
-    env = make(name)
+    env = make(name, **ENV_KWARGS.get(name, {}))
     parallel = isinstance(env, ParallelEnv)
     key = jax.random.PRNGKey(0)
     state0, _ = jax.jit(env.reset)(key)

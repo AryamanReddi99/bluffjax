@@ -85,8 +85,8 @@ The new games each test something different:
 
 - **5-Card Draw**: players swap cards with the house between betting rounds, so the deception moves from bet sizes to the draw.
 - **7-Card Stud**: hands are revealed card by card across several betting rounds, giving long horizons and dense public information.
-- **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode.
-- **Werewolf**: the first JAX implementation of multi-round Werewolf with multiple roles (werewolves, seer, doctor, villagers).
+- **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode. Only the end of the game scores: the reward is zero-sum and terminal, +1 for the winner.
+- **Werewolf**: the first JAX implementation of multi-round Werewolf with multiple roles (werewolves, seer, doctor, villagers). Every day starts with public role claims, which may be lies (a seer claim names a player and says whether it is a werewolf), followed by two rounds of accusations and a vote.
 - **Kemps**: teams of two try to collect four of a kind, then must signal their partner publicly without the opposing team noticing; partners can only agree on a secret through private messages exchanged before the deal.
 
 **AEC vs. parallel.** In turn-based (AEC) games, `obs` and `action` belong to the player to move. In simultaneous-move (parallel) games, both have a leading `num_agents` axis. In both cases `reward` is a vector with one entry per agent.
@@ -190,7 +190,7 @@ for agent in env.agent_iter():
     env.step(action)
 ```
 
-Bluff's horizon cut-off shows up as a truncation: `truncations` in PettingZoo, `infos["truncated"]` in JaxMARL. [`bluffjax/wrappers/demo.py`](bluffjax/wrappers/demo.py) runs each wrapper with random legal actions: `uv run --extra wrappers python bluffjax/wrappers/demo.py`.
+A game cut off at the horizon (Bluff, or a Kemps hand that reaches `max_game_steps`) shows up as a truncation: `truncations` in PettingZoo, `infos["truncated"]` in JaxMARL. [`bluffjax/wrappers/demo.py`](bluffjax/wrappers/demo.py) runs each wrapper with random legal actions: `uv run --extra wrappers python bluffjax/wrappers/demo.py`.
 
 ## ⚡ Speed
 

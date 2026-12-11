@@ -7,10 +7,12 @@ import jax, jax.numpy as jnp, numpy as np
 jax.config.update("jax_enable_x64", False)
 from bluffjax import make
 from bluffjax.environments.env import ParallelEnv
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from export_games import ENV_KWARGS
 
 name = sys.argv[1]
 STEPS = int(sys.argv[2]) if len(sys.argv) > 2 else 300
-env = make(name)
+env = make(name, **ENV_KWARGS.get(name, {}))
 par = isinstance(env, ParallelEnv)
 meta = json.loads((pathlib.Path(__file__).parent.parent / "games/index.json").read_text())[name]
 dtypes = [l["dtype"] for l in meta["leaves"]]
