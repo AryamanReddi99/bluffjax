@@ -91,7 +91,8 @@ player `j` seats after the acting player (`0` is itself).
 | `3n` | claim "I am the doctor" | claim |
 | `3n + 1` | no-op: no claim (claim phase), pass (accuse phases) | claim, accuse |
 
-`get_avail_actions` gives the legal actions of the player to act:
+`get_avail_actions` gives the legal actions of the player to act (none once the
+game is over):
 
 - **Doctor (night):** any living player, itself included, to protect.
 - **Seer (night):** any other living player, to check. `seer_results[target]`

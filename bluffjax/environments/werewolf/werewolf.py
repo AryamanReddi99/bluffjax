@@ -306,7 +306,8 @@ class Werewolf(AECEnv):
         player, or pass. Vote: any other living player. The player to act
         always has a legal action: while the game goes on the doctor itself,
         a werewolf (for the seer) and a human (for a werewolf) are alive, and
-        so are at least three players by day."""
+        so are at least three players by day. Once the game is over no action
+        is legal."""
         cp = state.current_player_idx
         seats = self._seats_from(cp)  # absolute index of each relative target
         alive = state.alive[seats]
@@ -332,7 +333,7 @@ class Werewolf(AECEnv):
         seer_claims = others & claim
         return jnp.concatenate(
             [targets, seer_claims, seer_claims, claim[None], (claim | accuse)[None]]
-        )
+        ) & ~state.done
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, rng: PRNGKeyArray) -> tuple[WerewolfState, FloatArray]:
