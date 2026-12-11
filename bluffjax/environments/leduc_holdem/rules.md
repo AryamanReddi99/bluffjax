@@ -52,7 +52,7 @@ raise caps). Each player tries to maximize their expected net chip winnings over
 
 ## Environment Rules
 
-- Player 0 always acts first in **both** betting rounds.
+- The player who acts first is drawn uniformly at random each hand and acts first in **both** betting rounds.
 - **Fold is only a legal action when facing a bet**.
   **Call is always legal.** **Raise is legal iff `num_raises < MAX_RAISES` (i.e. 0 or 1 raises
   already made this round)**.

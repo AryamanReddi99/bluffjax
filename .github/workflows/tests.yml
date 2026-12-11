@@ -1,0 +1,34 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+env:
+  JAX_PLATFORMS: cpu
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install (CPU jax, training scripts and wrappers)
+        run: uv sync --locked --extra baselines --extra wrappers
+      - name: Run the tests
+        run: uv run --no-sync pytest -m "not slow"
+
+  # Differential tests against OpenSpiel and PokerKit (and the exact Bluff
+  # solve, which also needs scipy, a jax dependency in the lock). They skip
+  # in the job above, where these packages are not installed.
+  verification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install (CPU jax, training scripts, OpenSpiel and PokerKit)
+        run: |
+          uv sync --locked --extra baselines
+          uv pip install open_spiel==2.0.2 pokerkit==0.7.8
+      - name: Run the verification tests
+        run: uv run --no-sync pytest -m "not slow" bluffjax/tests/verification
