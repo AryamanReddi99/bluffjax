@@ -24,8 +24,8 @@ max_grad_norm: 0.5
 fc_dim_size: 128
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
-# sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line; see the
-# script docstring
+# sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line; see
+# bluffjax/examples/selfplay_common.py
 sweep: null
 max_vmap_instances: 24  # instances per program; more run as consecutive chunks (24 fit a 10 GB GPU)
 

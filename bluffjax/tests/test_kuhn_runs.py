@@ -1,7 +1,7 @@
 """Short real runs of every Kuhn Poker training script (CPU): the run
 directory, results.jsonl and the half / full checkpoints.
 
-- PPO-NFSP, PQN-NFSP, PPO and PQN (bluffjax/examples/kuhn): run() writes
+- PPO-NFSP and PQN-NFSP (bluffjax/examples/kuhn): run() writes
   config.yaml, results.jsonl with one record per update and seed (env_steps
   in each; the evaluation against random of every policy, over exactly
   compare_episodes complete hands, in every record with compare_interval 1;
@@ -15,10 +15,10 @@ directory, results.jsonl and the half / full checkpoints.
   full checkpoint differs from the half one. With compare=false no
   evaluation against random is logged.
 - The rollout statistics have the names shared by every game
-  (episodes_completed, ep_length_avg, return_per_episode[_br] for NFSP,
-  first_player_return_per_episode and abs_return_per_episode in self-play);
-  the output policy's exact evaluation is exploitability / value_vs_random,
-  NFSP's BR adds br.
+  (episodes_completed, ep_length_avg, return_per_episode[_br]); the output
+  policy's exact evaluation is exploitability / value_vs_random, NFSP's BR
+  adds br. (The self-play PPO / PQN / MMD scripts are checked in
+  bluffjax/tests/test_selfplay.py.)
 - CFR: the half / full checkpoints hold the average strategy after
   iterations // 2 and all iterations with the fields that identify each row's
   infoset (load_average_policy matches rows by them, in any order), the
@@ -52,9 +52,7 @@ from bluffjax.examples import run_utils
 from bluffjax.examples.kuhn import (
     kuhn_cfr,
     kuhn_deep_cfr,
-    kuhn_ppo,
     kuhn_ppo_nfsp,
-    kuhn_pqn,
     kuhn_pqn_nfsp,
     kuhn_rebel,
 )
@@ -76,8 +74,6 @@ H = 16  # hidden units of the tiny networks
 VS_RANDOM = {
     "kuhn_ppo_nfsp": {"avg_policy": "vs_random", "br": "br_vs_random"},
     "kuhn_pqn_nfsp": {"avg_policy": "vs_random", "br": "br_vs_random"},
-    "kuhn_ppo": {"policy": "vs_random"},
-    "kuhn_pqn": {"q_network": "vs_random"},
 }
 EVAL_PREFIXES = (
     "win_rate_", "loss_rate_", "draw_rate_", "win_rate_decided_", "avg_return_",
@@ -103,18 +99,6 @@ SCRIPTS = {
         {"avg_policy": "game", "br": "game_br"},
         {"avg_policy": "avg_train_state", "br": "br_train_state"},
     ),
-    "kuhn_ppo": (
-        kuhn_ppo,
-        {"policy": (ActorCriticDiscreteMLP, ke.policy_array_from_network)},
-        {"policy": "game"},
-        {"policy": "train_state"},
-    ),
-    "kuhn_pqn": (
-        kuhn_pqn,
-        {"q_network": (QNetworkDiscreteMLP, ke.policy_array_from_qnetwork)},
-        {"q_network": "game"},
-        {"q_network": "train_state"},
-    ),
 }
 # rollout statistics of every update (names shared with the other games)
 ROLLOUT_STATS = {
@@ -122,10 +106,6 @@ ROLLOUT_STATS = {
                       "return_per_episode_br"),
     "kuhn_pqn_nfsp": ("episodes_completed", "ep_length_avg", "return_per_episode",
                       "return_per_episode_br"),
-    "kuhn_ppo": ("episodes_completed", "ep_length_avg",
-                 "first_player_return_per_episode", "abs_return_per_episode"),
-    "kuhn_pqn": ("episodes_completed", "ep_length_avg",
-                 "first_player_return_per_episode", "abs_return_per_episode"),
 }
 NUM_UPDATES, NUM_ENVS, NUM_STEPS, NUM_SEEDS = 5, 16, 8, 2
 NUM_HALF = 2  # half_update_steps(5)
@@ -157,14 +137,13 @@ def rl_config(name: str, save_dir: str) -> dict:
         job_type=name,
         wandb=False,
     )
-    if "nfsp" in name:
-        config.update(
-            anticipatory_eta=0.3,
-            sl_reservoir_capacity=500,
-            sl_batch_size=32,
-            sl_num_steps_per_update=2,
-            sl_lr=3e-3,
-        )
+    config.update(
+        anticipatory_eta=0.3,
+        sl_reservoir_capacity=500,
+        sl_batch_size=32,
+        sl_num_steps_per_update=2,
+        sl_lr=3e-3,
+    )
     if "ppo" in name:
         config.update(gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.01, vf_coef=1.0)
     else:
@@ -235,9 +214,8 @@ def test_rl_run_dir_metrics_and_checkpoints(monkeypatch, tmp_path, name):
             assert 2.0 <= r["ep_length_avg"] <= 3.0 and r["episodes_completed"] > 0
             assert set(GAME) <= set(r)  # eval_interval = 1
             exact = {"exploitability", "exploitability_br"} & set(r)
-            assert exact == ({"exploitability", "exploitability_br"}
-                             if "nfsp" in name else {"exploitability"})
-            assert (set(GAME_BR) <= set(r)) == ("nfsp" in name)
+            assert exact == {"exploitability", "exploitability_br"}
+            assert set(GAME_BR) <= set(r)
             for key in GAME + GAME_BR:
                 if key in r:
                     assert math.isfinite(r[key])
@@ -301,21 +279,17 @@ def test_rl_run_dir_metrics_and_checkpoints(monkeypatch, tmp_path, name):
             at_half = jax.tree_util.tree_map(lambda x: np.asarray(x)[i], params)
             assert _max_diff(loaded["half", net, i], at_half) < 1e-6
     # its half copy in the runner state is that same state
-    half_state = partial.half if "nfsp" in name else partial.half_params
-    if "nfsp" in name:
-        assert _max_diff(half_state.avg_params, partial.avg_train_state.params) == 0.0
-    else:
-        assert _max_diff(half_state, partial.train_state.params) == 0.0
+    assert _max_diff(partial.half.avg_params, partial.avg_train_state.params) == 0.0
 
 
 def test_rl_no_checkpoints(tmp_path):
-    config = rl_config("kuhn_ppo", str(tmp_path))
+    config = rl_config("kuhn_ppo_nfsp", str(tmp_path))
     config["save_checkpoints"] = False
-    run_dir = kuhn_ppo.run(config)
+    run_dir = kuhn_ppo_nfsp.run(config)
     assert _files(run_dir) == {"config.yaml", "results.jsonl"}
 
 
-@pytest.mark.parametrize("name", ["kuhn_ppo", "kuhn_pqn_nfsp"])
+@pytest.mark.parametrize("name", ["kuhn_ppo_nfsp", "kuhn_pqn_nfsp"])
 def test_rl_compare_off_and_interval(tmp_path, name):
     """compare=false: no evaluation against random; compare_interval 2: after
     updates 0, 2 and 4 (the last) of 5."""

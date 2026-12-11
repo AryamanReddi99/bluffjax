@@ -15,11 +15,11 @@ For every script:
   script's networks; the half checkpoint is the state after exactly
   half_update_steps(budget) updates of the same run (a run stopped there
   gives the same networks) and the full one the final state.
-- The rollout statistics of the RL scripts have the names shared by every
-  game (episodes_completed, ep_length_avg, return_per_episode[_br] for NFSP,
-  first_player_return_per_episode and abs_return_per_episode in self-play);
-  the output policy's exact evaluation is exploitability / value_vs_random,
-  NFSP's BR adds br.
+- The rollout statistics of the NFSP scripts have the names shared by every
+  game (episodes_completed, ep_length_avg, return_per_episode[_br]); the
+  output policy's exact evaluation is exploitability / value_vs_random,
+  NFSP's BR adds br. (The self-play PPO / PQN / MMD scripts are checked in
+  bluffjax/tests/test_selfplay.py.)
 - CFR and Deep CFR evaluate after iteration 1, every eval_interval, at the
   half point and at the end, and have the flags, config.yaml and wandb names
   shared with the Kuhn scripts and the RL scripts.
@@ -42,9 +42,7 @@ from bluffjax import make
 from bluffjax.examples.leduc import (
     leduc_cfr,
     leduc_deep_cfr,
-    leduc_ppo,
     leduc_ppo_nfsp,
-    leduc_pqn,
     leduc_pqn_nfsp,
 )
 from bluffjax.examples.run_utils import ResultsLog, load_params, read_results
@@ -66,15 +64,10 @@ EVAL_PREFIXES = (
     "avg_episode_length_",
 )
 # checkpoint name -> name of its evaluation against random (and value_<name>)
-VS_RANDOM = {
-    "avg_policy": "vs_random", "br": "br_vs_random", "policy": "vs_random",
-    "q_network": "vs_random",
-}
+VS_RANDOM = {"avg_policy": "vs_random", "br": "br_vs_random"}
 # rollout statistics of every update (names shared with the other games)
 NFSP_STATS = {"episodes_completed", "ep_length_avg", "return_per_episode",
               "return_per_episode_br"}
-SELF_PLAY_STATS = {"episodes_completed", "ep_length_avg",
-                   "first_player_return_per_episode", "abs_return_per_episode"}
 
 
 def _greedy(apply):
@@ -106,12 +99,6 @@ SCRIPTS = {
         ),
         "br": (QNET, _greedy(QNET.apply), "game_br", "br_train_state", "br_params"),
     }),
-    "leduc_ppo": (leduc_ppo, {
-        "policy": (AC, _softmax(AC.apply), "game", "train_state", None),
-    }),
-    "leduc_pqn": (leduc_pqn, {
-        "q_network": (QNET, _greedy(QNET.apply), "game", "train_state", None),
-    }),
 }
 
 
@@ -127,11 +114,10 @@ def _run_hydra_main(mod, monkeypatch, tmp_path, name):
         "lr=1e-3", "anneal_lr=true",
         "compare=true", f"compare_episodes={COMPARE_EPISODES}", "compare_interval=1",
     ]
-    if "nfsp" in name:
-        overrides += [
-            "sl_reservoir_capacity=64", "sl_batch_size=8", "sl_num_steps_per_update=2",
-            "sl_lr=1e-3", "anticipatory_eta=0.1",
-        ]
+    overrides += [
+        "sl_reservoir_capacity=64", "sl_batch_size=8", "sl_num_steps_per_update=2",
+        "sl_lr=1e-3", "anticipatory_eta=0.1",
+    ]
     if name == "leduc_pqn_nfsp":
         # Leduc's config uses RAdam, whose warm-up barely moves the networks in
         # a run of 6 updates; Adam keeps the half and full checkpoints apart.
@@ -182,8 +168,8 @@ def test_rl_script_run(monkeypatch, tmp_path, name):
         assert [r["update_step"] for r in rows] == list(range(U))
         assert [r["env_steps"] for r in rows] == [64 * (u + 1) for u in range(U)]
         names = {VS_RANDOM[n] for n in nets}
-        stats = NFSP_STATS if "nfsp" in name else SELF_PLAY_STATS
-        exact = {"exploitability", "exploitability_br"} if "nfsp" in name else {"exploitability"}
+        stats = NFSP_STATS
+        exact = {"exploitability", "exploitability_br"}
         for u, row in enumerate(rows):
             assert stats <= set(row)
             assert 2.0 <= row["ep_length_avg"] <= 8.0 and row["episodes_completed"] > 0
@@ -266,7 +252,7 @@ def test_rl_script_run(monkeypatch, tmp_path, name):
                 one = jax.tree_util.tree_map(lambda x: x[i], params)
                 _assert_same(loaded[stage, n, i], one)
             if stage == "full":  # the runner state's half copy is the same
-                half = state.half_params if half_attr is None else getattr(state.half, half_attr)
+                half = getattr(state.half, half_attr)
                 for i in range(2):
                     one = jax.tree_util.tree_map(lambda x: x[i], half)
                     _assert_same(loaded["half", n, i], one)

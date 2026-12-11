@@ -7,7 +7,8 @@ num_epochs: 4
 num_minibatches: 4
 
 lr: 2.5e-4
-anneal_lr: true  # linear decay to 0 over all gradient steps
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
+optimizer: adam  # adam or radam
 start_e: 1.0
 end_e: 0.005
 exploration_fraction: 0.1  # epsilon decays linearly over this share of the run
@@ -16,11 +17,17 @@ max_grad_norm: 0.5
 gamma: 0.99
 fc_dim_size: 128
 
-# Exact evaluation of the greedy policy, every eval_interval updates and after
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [1e-4, 3e-4], q_lambda: [0.65, 0.9]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+
+# Exact evaluation of the greedy policy, every exact_eval_interval updates and after
 # the last one: exploitability, value against random (the exact expected return
 # per hand against uniformly random play, averaged over both seats) and the
 # game metrics (game/; bluffjax/metrics/leduc_holdem.py)
-eval_interval: 10  # updates between exact evaluations (and after the last)
+exact_eval_interval: 10  # updates between exact evaluations (and after the last; 0: none)
 # Evaluation against random (*_vs_random metrics): the greedy policy plays
 # compare_episodes complete hands against uniformly random legal play, its
 # position alternating between first and second to act, every compare_interval
@@ -40,8 +47,8 @@ job_type: leduc_pqn
 wandb: false
 
 # run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml, results.jsonl
-# and the Q-network after half and all of the updates (half/, full/; see the
-# script docstring)
+# and the Q-network after half and all of the updates (half/, full/; see
+# bluffjax/examples/selfplay_common.py)
 save_checkpoints: true
 save_dir: ${repo_root:}/checkpoints/leduc
 

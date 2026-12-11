@@ -6,21 +6,28 @@ num_steps_per_env_per_update: 64
 num_epochs: 4
 num_minibatches: 4
 lr: 2.5e-4
-anneal_lr: true  # linear decay to 0 over all gradient steps
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
 gamma: 0.99
 gae_lambda: 0.95
 clip_eps: 0.2
 vf_clip: 0.3  # 0.2 x the std of a game's return under random play (reward units)
 ent_coef: 0.0
+ent_final_frac: 1.0  # entropy coefficient decays linearly to ent_coef * ent_final_frac (1.0: constant)
 vf_coef: 1.0
 max_grad_norm: 0.5
 fc_dim_size: 128
 
-# Exact evaluation of the policy, every eval_interval updates and after the
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+
+# Exact evaluation of the policy, every exact_eval_interval updates and after the
 # last one: exploitability, value against random (the exact expected return per
 # hand against uniformly random play, averaged over both seats) and the Kuhn
 # policy metrics (game/)
-eval_interval: 10  # updates between exact evaluations (and after the last)
+exact_eval_interval: 10  # updates between exact evaluations (and after the last; 0: none)
 # Evaluation against random (*_vs_random metrics): the policy plays
 # compare_episodes complete hands against uniformly random legal play, its
 # position alternating between first and second to act, every compare_interval
@@ -30,7 +37,7 @@ compare_episodes: 10  # complete hands against random, for each policy
 compare_interval: 1  # updates between evaluations (and after the last)
 
 # run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml,
-# results.jsonl and the half/ and full/ checkpoints (see the script docstring)
+# results.jsonl and the half/ and full/ checkpoints (see bluffjax/examples/selfplay_common.py)
 save_dir: ${repo_root:}/checkpoints/kuhn
 save_checkpoints: true
 

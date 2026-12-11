@@ -6,5 +6,5 @@ defaults:
   - _self_
 
 ent_coef: 0.01
-eval_interval: 381
+exact_eval_interval: 381
 job_type: leduc_ppo_ent001

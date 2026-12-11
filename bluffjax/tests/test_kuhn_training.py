@@ -1,4 +1,5 @@
-"""Checks for the Kuhn PPO, PQN, PPO-NFSP and PQN-NFSP training scripts.
+"""Checks for the Kuhn self-play PPO / PQN (bluffjax/examples/selfplay_common.py)
+and the PPO-NFSP and PQN-NFSP training scripts.
 
 - per_player_gae and per_player_q_lambda_targets match a brute-force reference
   that lists every player's decisions hand by hand, on a scripted Kuhn
@@ -24,16 +25,30 @@ import numpy as np
 import pytest
 
 from bluffjax import make
-from bluffjax.examples.kuhn import kuhn_ppo, kuhn_ppo_nfsp, kuhn_pqn, kuhn_pqn_nfsp
+from bluffjax.examples import selfplay_common
+from bluffjax.examples.kuhn import kuhn_ppo_nfsp, kuhn_pqn_nfsp
 from bluffjax.examples.run_utils import ResultsLog
+from bluffjax.networks.mlp import ActorCriticDiscreteMLP, QNetworkDiscreteMLP
 from bluffjax.utils.game_utils import kuhn_exploitability as ke
 
+
+
+def _no_cutoff(fn, rewards_arg: int):
+    """selfplay_common's targets without games cut off at the horizon."""
+
+    def wrapped(*args):
+        rewards = args[rewards_arg]
+        return fn(*args[:3], jnp.zeros(rewards.shape, bool), *args[3:])
+
+    return wrapped
+
+
 GAE_FNS = {
-    "kuhn_ppo": kuhn_ppo.per_player_gae,
+    "selfplay": _no_cutoff(selfplay_common.per_player_gae, 1),
     "kuhn_ppo_nfsp": kuhn_ppo_nfsp.per_player_gae,
 }
 Q_FNS = {
-    "kuhn_pqn": kuhn_pqn.per_player_q_lambda_targets,
+    "selfplay": _no_cutoff(selfplay_common.per_player_q_lambda_targets, 1),
     "kuhn_pqn_nfsp": kuhn_pqn_nfsp.per_player_q_lambda_targets,
 }
 RESERVOIR_FNS = {
@@ -230,7 +245,7 @@ def test_targets_scripted_kuhn(env) -> None:
     # (q_max[2] = 3), not from the next state; the bettor in the cut-off hand
     # has an unknown outcome.
     tq, vq = _run_q(
-        kuhn_pqn.per_player_q_lambda_targets, q_max, rewards, dones, players,
+        Q_FNS["selfplay"], q_max, rewards, dones, players,
         np.zeros((T, 1)), np.array([10.0]), last_player, 1.0,
     )
     r = rewards[:, 0, :]
@@ -558,7 +573,7 @@ def test_policy_array_from_qnetwork_is_greedy() -> None:
     np.testing.assert_array_equal(policy, np.eye(2)[q_table.argmax(-1)])
 
     # a real Q-network, inside jit
-    net = kuhn_pqn.QNetworkDiscreteMLP(action_dim=2, hidden_dim=16)
+    net = QNetworkDiscreteMLP(action_dim=2, hidden_dim=16)
     params = net.init(jax.random.PRNGKey(0), jnp.zeros((1, 9)))
     policy = np.asarray(
         jax.jit(lambda p: ke.policy_array_from_qnetwork(net.apply, p))(params)
@@ -571,7 +586,7 @@ def test_policy_array_from_qnetwork_is_greedy() -> None:
 def test_policy_array_from_network() -> None:
     """softmax(logits) at every infoset, for actor-critic and actor networks."""
     for net in (
-        kuhn_ppo.ActorCriticDiscreteMLP(action_dim=2, hidden_dim=16),
+        ActorCriticDiscreteMLP(action_dim=2, hidden_dim=16),
         kuhn_pqn_nfsp.ActorDiscreteMLP(action_dim=2, hidden_dim=16),
     ):
         params = net.init(jax.random.PRNGKey(1), jnp.zeros((1, 9)))

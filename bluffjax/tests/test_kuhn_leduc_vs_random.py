@@ -46,8 +46,11 @@ import pytest
 
 from bluffjax import make
 from bluffjax.examples import kuhn_leduc_eval as kle
-from bluffjax.examples.kuhn import kuhn_ppo, kuhn_pqn, kuhn_pqn_nfsp
+from bluffjax.examples import selfplay_common
+from bluffjax.examples.kuhn import kuhn_pqn_nfsp
 from bluffjax.examples.leduc import leduc_ppo_nfsp
+from bluffjax.examples.ppo_common import PPO
+from bluffjax.examples.pqn_common import PQN
 from bluffjax.examples.run_utils import ResultsLog
 from bluffjax.utils.game_utils import kuhn_exploitability as ke
 from bluffjax.utils.game_utils import leduc_exploitability as le
@@ -519,22 +522,53 @@ def _small_config(**extra):
     return config
 
 
+def _selfplay(algorithm):
+    """build(config, results_log) -> train(rng) of one Kuhn self-play seed
+    (bluffjax/examples/selfplay_common.py)."""
+
+    def build(config, results_log):
+        config = dict(
+            config, exact_eval_interval=config["eval_interval"], lr_final_frac=0.0,
+            ent_final_frac=1.0, optimizer="adam",
+        )
+        game = selfplay_common.kuhn_game(config)
+        logs = selfplay_common.Logs()
+        logs.results = results_log
+        train = selfplay_common.make_train(
+            config, game, algorithm(config, game.env), logs
+        )
+        return lambda rng: train(rng, jnp.int32(0), {}, game.exact.tables)
+
+    return build
+
+
+def _nfsp(mod, monkeypatch):
+    """build(config, results_log) -> train(rng) of one seed of an NFSP script."""
+
+    def build(config, results_log):
+        monkeypatch.setattr(mod, "RESULTS_LOG", results_log)
+        train = mod.make_train(config)
+        return lambda rng: train(rng, jnp.int32(0))
+
+    return build
+
+
 @pytest.mark.parametrize("name", ["kuhn_ppo", "kuhn_pqn_nfsp"])
 def test_training_does_not_depend_on_the_evaluation(monkeypatch, tmp_path, name):
-    mod = {"kuhn_ppo": kuhn_ppo, "kuhn_pqn_nfsp": kuhn_pqn_nfsp}[name]
     if name == "kuhn_ppo":
+        build = _selfplay(PPO)
         extra = dict(gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.0, vf_coef=1.0)
     else:
+        build = _nfsp(kuhn_pqn_nfsp, monkeypatch)
         extra = dict(
             start_e=1.0, end_e=0.05, exploration_fraction=0.5, q_lambda=0.9,
             anticipatory_eta=0.3, sl_reservoir_capacity=200, sl_batch_size=16,
             sl_num_steps_per_update=2, sl_lr=3e-3,
         )
-    monkeypatch.setattr(mod, "RESULTS_LOG", ResultsLog(str(tmp_path)))
     finals = []
     for compare in (True, False):
-        train = mod.make_train(_small_config(compare=compare, **extra))
-        finals.append(jax.jit(train)(jax.random.PRNGKey(0), jnp.int32(0)))
+        train = build(_small_config(compare=compare, **extra), ResultsLog(str(tmp_path)))
+        finals.append(jax.jit(train)(jax.random.PRNGKey(0)))
     jax.effects_barrier()
     attrs = ["train_state"] if name == "kuhn_ppo" else ["avg_train_state", "br_train_state"]
     for attr in attrs:
@@ -554,16 +588,22 @@ NFSP_KEYS = dict(
 
 
 @pytest.mark.parametrize(
-    "mod, extra, num_policies",
+    "name, extra, num_policies",
     [
-        (kuhn_ppo, PPO_KEYS, 1),
-        (kuhn_pqn, PQN_KEYS, 1),
-        (kuhn_pqn_nfsp, {**PQN_KEYS, **NFSP_KEYS}, 2),
-        (leduc_ppo_nfsp, {**PPO_KEYS, **NFSP_KEYS}, 2),
+        ("kuhn_ppo", PPO_KEYS, 1),
+        ("kuhn_pqn", PQN_KEYS, 1),
+        ("kuhn_pqn_nfsp", {**PQN_KEYS, **NFSP_KEYS}, 2),
+        ("leduc_ppo_nfsp", {**PPO_KEYS, **NFSP_KEYS}, 2),
     ],
     ids=["kuhn_ppo", "kuhn_pqn", "kuhn_pqn_nfsp", "leduc_ppo_nfsp"],
 )
-def test_scripts_play_complete_games(monkeypatch, tmp_path, mod, extra, num_policies):
+def test_scripts_play_complete_games(monkeypatch, tmp_path, name, extra, num_policies):
+    build = {
+        "kuhn_ppo": _selfplay(PPO),
+        "kuhn_pqn": _selfplay(PQN),
+        "kuhn_pqn_nfsp": _nfsp(kuhn_pqn_nfsp, monkeypatch),
+        "leduc_ppo_nfsp": _nfsp(leduc_ppo_nfsp, monkeypatch),
+    }[name]
     calls = []
     play = kle.play_vs_random
 
@@ -582,12 +622,12 @@ def test_scripts_play_complete_games(monkeypatch, tmp_path, mod, extra, num_poli
         def log(self, metrics):
             rows.append(metrics)
 
-    monkeypatch.setattr(mod, "RESULTS_LOG", ResultsLog(str(tmp_path), [Recorder()]))
     config = _small_config(
         num_update_steps=5, compare_episodes=6, compare_interval=3, **extra
     )
     config["num_gradient_steps"] = 5 * config["num_epochs"] * config["num_minibatches"]
-    jax.block_until_ready(jax.jit(mod.make_train(config))(jax.random.PRNGKey(0), jnp.int32(0)))
+    train = build(config, ResultsLog(str(tmp_path), [Recorder()]))
+    jax.block_until_ready(jax.jit(train)(jax.random.PRNGKey(0)))
     jax.effects_barrier()
     evaluated = [0, 3, 4]  # compare_interval 3 and the last update
     assert len(calls) == num_policies * len(evaluated)
