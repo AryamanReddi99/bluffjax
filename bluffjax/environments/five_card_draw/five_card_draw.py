@@ -20,9 +20,11 @@ hand, so player indices are only an internal seat order.
   hand goes to showdown right after the draw.
 - Betting actions: check/call, raise half the pot, raise the pot, all-in,
   fold. A raise puts in floor(pot / 2), pot or all remaining chips; the legal
-  ones are exactly those that raise the highest bet. There is no cap on the
-  number of raises. A betting round ends once every player who can still bet
-  has acted since the last raise.
+  ones are exactly those that raise the highest bet. There is no no-limit
+  minimum raise: a raise may be smaller than the previous raise or the big
+  blind (heads-up with 2 and 4 in, half the pot raises to 5). There is no cap
+  on the number of raises. A betting round ends once every player who can
+  still bet has acted since the last raise.
 - Rewards are paid when the hand ends: chips won minus chips put in. Ties
   split the pot.
 

@@ -44,86 +44,100 @@ the last player left after all opponents fold.
 
 ## Environment Rules
 
+The module docstring of `five_card_draw.py` is the reference; this section restates it.
 
-**Parameters:** `init_chips=100` starting stack per player, `horizon=100_000` (a hand
-ends well before this via fold/showdown). One hand per episode; there is no multi-hand/bankroll loop in the env.
+**Parameters:** 2 to 10 players (`num_agents`, default 2), equal stacks of
+`init_chips=100`, blinds of 1 and 2, `horizon=100_000` (an env-level step
+cap; a hand ends long before it). One hand per episode, no bankroll across
+hands.
 
-The
-small-blind seat is chosen uniformly at random each episode; the other seat posts big blind, both amounts credited automatically to `chips_in` /
-`round_raised`. With `num_agents=2`,
-`current_player_idx = (small_blind_idx + 2) % num_agents` reduces to the
-small-blind seat, so the small blind acts first pre-draw and the big blind
-acts first post-draw - standard heads-up structure.
+**Seats.** The small blind is drawn uniformly at random every hand and the
+next player posts the big blind (both credited to `chips_in` and
+`round_raised` in `reset()`). Heads-up the small blind is the dealer; with 3
+or more players the dealer sits just before the small blind.
 
 **Stages** (`state.stage`): `0` = pre-draw betting, `1` = draw, `2` =
-post-draw betting. A betting round ends once a running counter of
-consecutive non-raising actions (`not_raise_num`) reaches the number of
-players still able to act (not folded, not all-in).
+post-draw betting.
+
+- Pre-draw betting starts with the player after the big blind
+  (`(small_blind_idx + 2) % num_agents`; heads-up that is the small blind).
+- The draw goes one player at a time, starting with the first player still
+  in the hand after the dealer (heads-up the big blind, otherwise the small
+  blind). Every player still in draws, all-in players included.
+- Post-draw betting starts with the first player after the dealer who can
+  still bet. If fewer than two players can bet (the others are all-in), the
+  hand goes to showdown right after the draw.
+- A betting round ends once every player who can still bet (not folded, not
+  all-in) has acted since the last raise.
 
 **Action space is `Discrete(37)`:**
 
-- **Actions 0-4 (betting; legal only in stage 0 or 2):**
-  - `0` - **Check / Call.** Adds `diff = max_round − player_round`. If
-    `diff == 0` this is a check; otherwise it calls exactly. Always legal.
-  - `1` - **Raise half-pot.** Adds `floor(pot / 2)` chips, where
-    `pot = sum(chips_in)` is the total put in by all players this whole
-    hand (not just the round). Available only if it fits the player's
-    stack and actually exceeds a call (`half_pot + player_round >
-    max_round`) - it must be a genuine raise, not just a call.
-  - `2` - **Raise pot.** Adds `pot` chips. Available if `pot <= remaining
-    chips`.
-  - `3` - **All-in.** Adds the player's entire remaining stack. Available
-    whenever remaining chips exceed `diff`.
-  - `4` - **Fold.** Always legal; marks the player folded.
+- **Actions 0-4 (betting; legal only in stages 0 and 2):**
+  - `0` - **Check / Call.** Puts in `max_round - player_round` (0 is a
+    check). Always legal.
+  - `1` - **Raise half the pot.** Puts in `floor(pot / 2)` more chips, where
+    `pot = sum(chips_in)` is everything put in this hand.
+  - `2` - **Raise the pot.** Puts in `pot` more chips.
+  - `3` - **All-in.** Puts in all remaining chips.
+  - `4` - **Fold.** Always legal, also when checking is free.
 
-  Actions 1-3 add a fixed pot- or stack-relative amount *on top of* the
-  player's current round contribution - "add X more chips", not "raise to
-  X" - and the raise menu is fixed to exactly these three sizes (§6).
+  The amounts are added on top of the player's own chips in this round
+  ("put in X more", not "raise to X"). A size is legal exactly when the
+  player has the chips and it raises the highest bet of the round; there is
+  no minimum-raise rule (see Simplifications) and no cap on the number of
+  raises.
 
-- **Actions 5-36 (draw; legal only in stage 1, for a non-folded player):**
-  Each encodes one of 2⁵ = 32 keep/discard patterns over the player's 5
-  sorted cards. `pattern = action − 5` (0-31); bit `j` (LSB `j=0` = the
-  smallest-indexed sorted card, MSB `j=4` = the largest) is `1` = keep,
-  `0` = discard. Discards are replaced with the next cards drawn
-  sequentially from `shuffled_deck` at `deck_idx` (already advanced past
-  the initial `5 * num_agents` dealt cards). Confirmed extremes: action
-  `5` = pattern `00000` = discard all 5 cards; action `36` = pattern
-  `11111` = discard none (stand pat). All 32 patterns are legal. Players
-  draw in turn starting from the first non-folded player after the small
-  blind; once every non-folded player has drawn, the env auto-advances to
-  stage 2.
+- **Actions 5-36 (draw; legal only in stage 1):** `pattern = action - 5`
+  (0-31) over the player's 5 sorted cards; bit `j` (`j=0` the lowest card id)
+  is `1` = keep, `0` = discard. Action `5` discards all five, action `36`
+  stands pat. All 32 patterns are legal. Discards are replaced from the top
+  of the stock (`shuffled_deck[deck_idx:]`).
 
-**Observation** (`obs_dim = 54`): indices 0-51 one-hot the current player's
-5 hand cards (card id = `suit*13 + (rank-2 or 0 for ace)`, Ace high via
-`card % 13`/`card // 13` in `poker_utils.py`); index 52 = current player's
-own chips committed this hand; index 53 = max chips committed by any
-player this hand.
+**Running out of cards.** When the stock runs out, the discards of the
+players who drew earlier are shuffled into a new stock; folded hands are not
+put back. The drawing player's own discards are shuffled in only if that is
+still too few cards, which can happen only with 10 players (2 cards left
+after the deal).
 
-**Showdown / payout.** `_compare_five_card_hands` scores each live
-player's exact 5-card hand (no community cards, no best-of-7) with the
-standard 9-category ranking, kicker tie-breaks, and the A-2-3-4-5 "wheel"
-straight (`poker_utils.py`). The pot (`sum(chips_in)`) splits equally among
-tied winners. If only one player remains active, they take the whole pot
-without hand evaluation. Reward per player = chips received at showdown
-minus their total pot contribution (zero-sum).
+**Observation** (`obs_dim = 67 + 7 * num_agents`, for the player to act;
+seat `j` is the player `j` places after it, seat 0 is itself):
+
+- `[0, 52)`: own cards (multi-hot; card id = `13 * suit + r`, with
+  `r = 0` for the ace and `r = rank - 1` for 2 to king).
+- `52`: own chips in the pot; `53`: the highest chips in the pot of any
+  player (raw chips).
+- `[54, 57)`: stage one-hot.
+- `57 + 6 * j + c`: seat `j` drew `c` cards (`c = 0` to 5); all 0 for a seat
+  that hasn't drawn (yet, or because it folded).
+- `57 + 6 * num_agents + 5 * r + k`: betting round `r` (0 pre-draw, 1
+  post-draw) has had `k` bets and raises (actions 1-3; blinds don't count),
+  `k = 0` to 3, and `k = 4` for 4 or more.
+- `67 + 6 * num_agents + p`: the player to act sits `p` places after the
+  small blind.
+
+**Showdown and rewards.** `_compare_five_card_hands` scores each live
+player's 5-card hand with the standard 9-category ranking, kicker
+tie-breaks and the A-2-3-4-5 wheel (`poker_utils.py`). The pot splits
+equally among tied winners; a player left alone takes the pot without
+showdown. Rewards are paid when the hand ends, in chips: chips won minus
+chips put in (zero-sum).
 
 ## Simplifications
 
-- **No jokers**, unlike some traditional variants.
-- **Single hand per episode.** `reset()` deals exactly one hand; no
-  multi-hand match, no dealer-button rotation across hands, no persistent
-  bankroll across hands within the environment.
-- **Fixed discretized bet sizing, not continuous no-limit.** A raise can
-  only be exactly half-pot, exactly pot, or all-in - three fixed sizes
-  (plus check/call/fold) - rather than an arbitrary chosen amount.
-- **No cap on number of raises** beyond running out of chips (`can_raise`
-  only requires `remaining chips > diff`); players can re-raise
-  repeatedly until someone is all-in, unlike some fixed-limit games that
-  typically cap raises per round.
-- **Discard 0-5 cards, no "max 3 unless showing an ace" rule.** All 32
-  discard patterns are
-  legal every time, including standing pat (action 36, all-ones) and
-  discarding the entire hand (action 5, all-zeros).
-
-
-
+- **No jokers.**
+- **Single hand per episode**, no button rotation or bankroll across hands,
+  equal stacks (so no side pots).
+- **A fixed menu of bet sizes, not free no-limit amounts.** A raise puts in
+  exactly half the pot, the pot, or all remaining chips.
+- **No no-limit minimum raise.** Any menu size that raises the highest bet
+  is legal, even if the raise is smaller than the previous raise or the big
+  blind. For example, heads-up with 2 and 4 in, the half-pot raise goes to 5
+  (a raise of 1 over 4, where the standard minimum is 6); with three players
+  and the blinds of 1 and 2 in, the first player's pot raise puts in 3
+  chips, a raise to 3 (standard minimum 4). Likewise "raise the pot" puts in `pot` more
+  chips, not the standard pot-sized raise (call plus the pot after the call).
+- **No cap on the number of raises** beyond running out of chips.
+- **Discard 0-5 cards**, no "at most 3 unless showing an ace" rule.
+- **Fold is legal when checking is free.**
+- **No burn card before the draw.** When the stock runs out only earlier
+  drawers' discards are reshuffled (see above), not folded hands or burns.

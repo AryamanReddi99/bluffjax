@@ -32,7 +32,7 @@ After the initial deal, the player showing the lowest-ranked door card must post
 By 7th street each surviving player has 7 cards: 3 hidden (two from 3rd street, one from 7th street) and 4 exposed up cards.
 
 ### Action order
-On 3rd street, action starts with the bring-in player's forced post, and betting then proceeds clockwise starting from the next player. On every subsequent street (4th-7th), the player whose exposed up cards make the best poker hand acts first (evaluated only on the visible up cards - pairs, trips, etc. count, but incomplete straights/flushes do not); action then proceeds clockwise. Ties in the best-shown hand are broken by suit, using the same low-to-high club/diamond/heart/spade order used for the bring-in.
+On 3rd street, action starts with the bring-in player's forced post, and betting then proceeds clockwise starting from the next player. On every subsequent street (4th-7th), the player whose exposed up cards make the best poker hand acts first (evaluated only on the visible up cards - pairs, trips, etc. count, but incomplete straights/flushes do not); action then proceeds clockwise. How ties in the best-shown hand are broken varies between rule sets; PokerKit's `FixedLimitSevenCardStud`, for example, gives the tie to the tied player in the lowest seat.
 
 ### Small bet vs. big bet
 Fixed-limit stud uses two bet sizes: a small bet on 3rd and 4th street, and a big bet (double the small bet) from 5th street onward.
@@ -57,34 +57,34 @@ Ties at showdown split the pot evenly.
 
 ## Environment Rules
 
-- **Ante**: `ante=0.5`. In `reset()`, every player's `chips_in` is initialized to `ante` before anything else.
-- **Bring-in**: `bring_in=0.5`. `reset()` deals all 7 cards to each player at once (`shuffled_deck[:7*num_agents]`), takes each player's door card (index 2, the first up card), and finds the lowest via `_get_bring_in_idx` (rank 2 low, Ace high; ties broken exactly by suit order clubs < diamonds < hearts < spades, matching real stud). That player's `chips_in` gets `+= bring_in` on top of the ante (so the bring-in player's total posted is `ante + bring_in = 1.0`).
-- the amount is applied automatically in `reset()`, and the first actual *action* (call/raise/fold/check) belongs to the next non-folded player clockwise.
-- **Streets / stages**: `state.stage` runs 0-4, representing 3rd through 7th street (`num_betting_rounds=5`). Up-card visibility to opponents is controlled by `NUM_VISIBLE_BY_STAGE = [1, 2, 3, 4, 4]` applied to `agent_cards[:, 2:6]`: stage 0 shows 1 up card (the door card), stage 1 shows 2, stage 2 shows 3, stages 3 and 4 show all 4. Card index 6 (the 7th-street card) is never exposed in the observation - it functions as the final down card, matching real stud's "2 down, 4 up, 1 down" pattern. All 7 cards are actually dealt up front in `reset()` for JAX-vectorization efficiency; only their *visibility* in the observation is staged street by street.
-- **Small/big bet split**: `small_bet=1`, `big_bet=2`. In `step_env()`, `raise_amount = big_bet` when `stage >= 2` (5th, 6th, 7th street) and `small_bet` otherwise (3rd, 4th street) - exactly the standard split. There is no "big bet kicks in early if a pair is showing on 4th street" exception; the switch is purely stage-based.
-- **Raise cap**: `allowed_raise_num=4`. `get_avail_actions()` disables the raise action once `raise_nums[stage] >= 4`, i.e. up to 4 raises (5 total bets) per betting round, applied uniformly regardless of how many players remain (no heads-up unlimited-raise exception).
-- **First-to-act on later streets**: `_get_first_to_act_by_upcards()` scores each non-folded player's exposed up cards (2 cards for stage 1, 3 for stage 2, 4 for stages 3-4) using `_score_visible_upcards` (high card/pair/two pair/trips/quads over the partial up-card set) and picks the `argmax`.
-- **Betting/action set**: 4 actions - `0=call, 1=raise, 2=fold, 3=check` - identical in structure to the repo's Texas Hold'em Limit environment.
-- **Round/hand end**: a betting round ends when `not_raise_num >= num_active_players` (everyone has acted since the last raise); the hand ends when only one player remains unfolded or `stage` reaches 5 (after 7th-street betting completes).
-- **Showdown**: `_compare_hands` scores each non-folded player's full 7 cards over all `C(7,5)=21` five-card combinations (`_score_seven_card_hand`) and awards the pot to the max-score player(s), split evenly on ties.
-- **Payoffs**: rewards are `(chips won - chips contributed) / big_bet`, i.e. normalized in big-bet units.
-- **Episodic structure**: `reset()` deals a brand-new hand from a fresh shuffle every time; `step()` auto-resets when `done`. There is no persistent bankroll across hands - each hand starts from the same `ante`/`bring_in` postings with no memory of prior stack depletion.
-- **Horizon**: `horizon=100_000` (env-level cap on total timesteps, not specific to stud rules).
+The module docstring of `seven_card_stud.py` is the reference; this section restates it.
 
-### Worked example (heads-up, default params)
+- **Players**: 2 to 16 (`num_agents`, default 2).
+- **Forced bets**: every player antes `ante=0.5` in `reset()` (`chips_in` starts at `ante` for everyone). Bets are `small_bet=1` on 3rd and 4th street and `big_bet=2` from 5th street on, with at most `allowed_raise_num=4` bets, completions and raises per street.
+- **Dealing**: cards come from one shuffled deck, street by street, with no burn cards. `reset()` deals 3rd street only (two face-down hole cards and a face-up door card to every player). When a betting round ends, the next street is dealt to the players still in the hand: one face-up card on 4th, 5th and 6th street, one face-down card on 7th street. Individual cards go out clockwise from the bring-in's left.
+- **Running out of cards**: when the deck can't give every player still in the hand a card and keep one card for each later street, that street is dealt as a single face-up community card that all of them use. With up to 7 players this never happens; with 8 it can only happen on 7th street; with 9 or 10 it can also happen on 6th street.
+- **Bring-in**: the player with the lowest door card (rank 2 low, ace high; suits break ties, clubs < diamonds < hearts < spades, i.e. `card // 13`) is the bring-in and makes the first decision of the hand. Nothing beyond the antes is posted in `reset()`. At that decision exactly two actions are legal: `call` posts the bring-in (`bring_in=0.5`, total in `ante + bring_in = 1.0`) and `raise` completes to one small bet above the ante (total in `ante + small_bet = 1.5`). The bring-in can't fold or check there.
+- **3rd-street betting**: play goes clockwise from the bring-in. After a posted bring-in, the first raise completes it the same way (to `ante + small_bet`, not `bring_in + small_bet`); a completion is the street's first raise, and each later raise adds a small bet. The posted bring-in is an opening bet, so the bring-in has no option: when every other player has called it or folded, the street ends without the bring-in acting again. After a completion or raise the bring-in acts again when the action comes back to it. Nobody can check on 3rd street.
+- **4th to 7th street**: the best hand showing acts first. Face-up cards are ranked by pairs, two pair, trips and quads, then high cards (straights and flushes don't count); a 7th-street community card makes it a five-card board, ranked as a poker hand. Ties go to the tied player who comes first clockwise after the bring-in. The first player checks or bets; each bet or raise adds one bet (small bet on 4th street, big bet from 5th). A street ends once every player still in has acted since the last bet or raise and matched it.
+- **Actions**: `0=call` (at the bring-in's first decision: post the bring-in), `1=raise` (bet, raise or complete), `2=fold`, `3=check`. Call is legal when facing a bet and at the bring-in's first decision; raise while the street has had fewer than 4 raises; fold everywhere except the bring-in's first decision, also when checking is free; check when not facing a bet, except at the bring-in's first decision.
+- **End of hand and showdown**: the hand ends when one player is left or after 7th-street betting. At a showdown every player still in has 7 cards; `_compare_hands` scores each one's best five-card hand (`_score_seven_card_hand`) and the pot is split evenly among the best hands.
+- **Rewards**: paid when the hand ends, in chips (not normalised): the pot share won minus the player's own chips in (ante, bring-in, bets). Folded players lose what they put in; 0 on every other step.
+- **Episodes**: one hand per episode; `step()` auto-resets when the hand is over. `horizon=100_000` is an env-level step cap, not a stud rule.
 
-With `num_agents=2`, `ante=0.5`, `bring_in=0.5`, `small_bet=1`, `big_bet=2`:
+### Worked example (heads-up, default parameters)
 
-1. `reset()`: both players post `ante=0.5` (`chips_in = [0.5, 0.5]`). The player with the lower door card additionally posts `bring_in=0.5`, so that player's `chips_in` becomes `1.0` while the other's stays `0.5`.
-2. The other player (first to act) faces `max_chips=1.0` with only `0.5` in - they cannot check (`can_check` requires `player_chips == max_chips`). They can call (match to `1.0`), raise (match to `1.0` then add `small_bet=1` more, i.e. to `2.0`, since `stage=0 < 2`), or fold.
-3. Once 3rd-street betting is settled (`not_raise_num >= num_active_players`), `stage` becomes 1 (4th street), a new up card is exposed to both players in the observation, and `_get_first_to_act_by_upcards` determines who acts first based on the best 2-card up-card hand.
-4. This repeats through `stage=2,3` (5th, 6th street), where `raise_amount` switches to `big_bet=2` because `stage >= 2`.
-5. At `stage=4` (7th street) after the final betting round, `new_stage >= 5` triggers `game_done`, `_compare_hands` evaluates each player's best 5-of-7 hand, and the pot (`sum(chips_in)`) is split among winners.
+1. `reset()`: both players ante, `chips_in = [0.5, 0.5]`, 3rd street is dealt and the player with the lower door card, the bring-in, is to act. Its legal actions are `call` (post the bring-in) and `raise` (complete).
+2. If it posts the bring-in (`chips_in` of the bring-in becomes 1.0), the other player can call (to 1.0), complete (`raise`, to 1.5) or fold; it can't check. If it calls, 3rd street ends without the bring-in acting again.
+3. If instead it completes (to 1.5), the other player can call, raise (to 2.5) or fold, and betting continues as usual.
+4. When 3rd-street betting is over, 4th street is dealt (one face-up card each) and the better two-card board acts first (ties: the player after the bring-in, i.e. the non-bring-in player heads-up). Bets are 1 on 4th street and 2 on 5th, 6th and 7th street.
+5. After 7th-street betting, the best five-of-seven hand wins the pot; each reward is the chips won minus the chips put in.
 
-## 6. Simplifications
+## Simplifications
 
-- **No persistent bankroll across hands.** Each call to `reset()` starts a fresh hand with the same fixed ante/bring-in structure; chip stacks are not carried over between hands, so there is no elimination when a player's stack is depleted (unlike a cash game or tournament).
-- **Fixed raise cap of 4 regardless of player count.** Real cardrooms typically cap raises at 3 (bet + 3 raises) with more than 2 active players, and sometimes remove the cap entirely heads-up; the environment always caps at 4 raises per round no matter how many players remain active.
-- **No "big bet trigger" exception on 4th street.** Standard cardroom rules often let players opt into the big bet on 4th street if a pair is showing; the environment always uses the small bet on stages 0-1 and the big bet on stages 2-4, with no exception.
-- **First-to-act on 4th-7th street IS exposed-card-based, matching real stud** - this is not simplified away. `_get_first_to_act_by_upcards` genuinely computes the best partial hand from each player's visible up cards and lets that player act first, as in casino rules, rather than using a fixed rotation.
-- **No suit tiebreak for "best hand showing."** Real stud breaks ties in the exposed-hand ranking by suit (clubs low, spades high); this environment's `_get_first_to_act_by_upcards` breaks such ties arbitrarily by player index.
+- **No persistent bankroll and no stacks.** Every hand starts from the same antes; players can always afford to call and raise, so there are no all-ins or side pots.
+- **Fixed raise cap of 4 regardless of the number of players.** No heads-up exception (PokerKit's `FixedLimitSevenCardStud` uses the same cap of 4).
+- **No "big bet on 4th street with an open pair" option.** Small bet on 3rd and 4th street, big bet from 5th, always.
+- **Best-hand-showing ties go to the first tied player clockwise after the bring-in.** There is no dealer button to break ties by position, so the bring-in, which the cards decide, takes its place and no seat index is favoured. This is the same rule as PokerKit's (lowest seat) once seats are numbered from the bring-in's left.
+- **Folding is allowed when checking is free** (PokerKit allows this in cash-game mode only).
+- **No burn cards.**
+- **Community card when the deck runs short** (8 or more players), as described above.
