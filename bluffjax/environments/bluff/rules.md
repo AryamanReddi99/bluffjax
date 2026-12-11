@@ -45,74 +45,56 @@ Play proceeds clockwise in rounds. Each round:
 
 ## Environment Rules
 
-### Default configuration: `num_agents=3`,`num_decks=1`, `num_ranks=13`,`num_suits=4` (a single standard 52-card deck, no jokers, 3 players).
+### Default configuration: `num_agents=3`, `num_decks=1`, `num_ranks=13`, `num_suits=4`, `horizon=100` (a single standard 52-card deck, no jokers, 3 players). The training scripts use `horizon=500`.
 
-**Setup.** The deck is shuffled. Cards are dealt in equal shares to each of the players.
-The leftover cards is placed directly into the
-central pile before play starts. A
+**Setup.** The deck is shuffled and dealt in equal shares to the players. The
+`deck_size % num_agents` leftover cards start face down in the central pile. A
 starting player is chosen uniformly at random.
 
-**Turn cycle.** Each round has three phases:
+**Claims.** A claim is "k cards of rank r", with k from 1 to 4 and at most the
+claimant's hand size. The claimant puts k cards from their hand face down on
+the pile; they may be of any ranks (bluffing is unrestricted at the card
+level, but the number of cards is always exactly k). The claimed rank is:
+- on a **free lead** (the first claim of the game and the first claim after
+  every challenge): any rank, named by the claimant;
+- otherwise: one rank above the previous claim's rank (King wraps to Ace).
 
-- **Phase 0 — Claim size.** The active player chooses how many cards to play this turn: 1 to 4, capped both at 4 and at their current total hand size (so a
-  player can never claim more than 4 cards, regardless of how many cards they
-  hold).
-- **Phase 1 — Play cards.** The player then places that many actual cards from
-  their hand onto the pile, one at a time. The physical cards played may be of
-  any rank(s) actually in the player's hand (bluffing is unrestricted at the
-  card level). What rank the play is *declared/claimed* as works as follows:
-  - If the previous round ended in a **resolved challenge** (or this is the
-    very first round of the game), the claimed rank is free: it is simply
-    whatever rank the *first* card the player places happens to be. Every
-    other card played in the same turn is then declared as that same rank,
-    regardless of its true rank.
-  - If the previous round ended with **no challenge**, the claimed rank for
-    this round is not a free choice — it is forced by the engine to be exactly
-    one rank above the previous round's claimed rank (mod 13, so King wraps
-    back to Ace). The player has no agency over the declared rank in this
-    case, only over which physical cards they place.
-- **Phase 2 — Challenge.** Starting with the player immediately after the one
-  who just played, each other player is asked, in fixed clockwise turn order,
-  to pass or challenge:
-  - The **first** player to challenge immediately resolves the round: the
-    played cards (this round only) are compared against the claimed rank and
-    count. If they all match, the claim was true and the **challenger** takes
-    the entire accumulated pile into their hand; otherwise the claim was false
-    and the **player who made the claim** takes the pile. The pile is then
-    emptied, and the round's winner becomes the next round's starting player
-    with a free choice of rank.
-  - If a player passes, the query moves to the next player in turn order.
-  - If every other player passes (the query cycles all the way back to the
-    original player without a challenge), no challenge occurs: the played
-    cards remain on the pile (the pile keeps accumulating across rounds), and
-    play passes to the next player after the one who played, whose claimed
-    rank is forced to increment as described above.
+A claim takes several steps of the claimant:
+- **Phase 3 (free leads only): name the rank.**
+- **Phase 0: choose the claim size** (action a means a + 1 cards).
+- **Phase 1: pick the cards**, one per step; they leave the hand together
+  after the last pick.
 
-**Win condition.** A player who plays their last card(s) does **not**
-immediately win. The environment only checks for a winner (any player with 0
-cards) at the moment a round returns to Phase 0 — i.e., after the challenge
-phase concludes. Concretely:
-- If nobody challenges the play that empties a player's hand, or someone
-  challenges and the claim turns out to be true, that player ends the round
-  with 0 cards and the game ends in their favor.
-- If someone challenges and the claim was a lie, the player who emptied their
-  hand must take the entire pile back — so they no longer have 0 cards, and
-  the game continues.
+**Challenges (phase 2).** Starting with the player after the claimant, each
+other player in turn order chooses to challenge or pass, one step each:
+- The **first** challenge resolves the claim: the claimed cards are turned
+  over for everyone to see. If they are all of the claimed rank, the
+  **challenger** takes the whole pile into their hand; otherwise the
+  **claimant** does. The pile is then empty and the winner of the challenge
+  makes the next claim, a free lead.
+- If everyone passes, the cards stay on the pile and the next player in turn
+  order makes the next claim, at the next rank up.
 
-The episode is also truncated after `horizon` environment steps
-if no one has won by then.
+**Win condition.** A player wins when they have no cards left once their
+claim has been resolved: nobody challenged it, or the challenge failed. A
+player caught lying on their last cards picks up the pile and play goes on.
 
-**Rewards:** the target of
-an unchallenged claim is rewarded proportionally to the number of cards
-successfully played (`_reward_card`); the winner of a resolved challenge
-receives a fixed bonus (`_reward_challenge`) while the loser is penalized in
-proportion to the size of the pile they must pick up; and any agent reaching 0
-cards at a Phase-0 boundary receives a large terminal bonus (`_reward_win`).
+**Rewards.** Zero-sum and paid only when the game ends: the winner gets +1
+and every other player -1 / (num_agents - 1). Every other step pays 0.
+
+**Horizon.** A game that reaches `horizon` environment steps is cut off
+without a winner. This is a truncation, not an end of the game: every player
+gets 0, `done` is set but `absorbing` is not, so learners bootstrap from the
+value of the state reached.
+
+**Ranks are relative.** Rank-indexed actions and observation blocks are
+rotated so that offset 0 is the reference rank (the rank to claim, the rank
+just claimed, or after a challenge the rank that was challenged). The full
+observation layout is documented in `bluff.py`.
 
 ## Simplifications vs. the Standard Game
-- **Rank on a fresh claim is whatever card is played first, not a separate
-  declaration.** Even when the rank is "free" (after a challenge / at game
-  start), there is no explicit "declare a rank" action — this is to simplify learing dynamics.
+- **Terminal reward only.** Some house rules score the cards left in the
+  losers' hands; here only winning counts.
 - **No lying about quantity.** The player always plays exactly as many
   physical cards as they claimed to play; the only bluffing dimension is
   *rank*, not *count* (some real-world variants also allow miscounting).

@@ -46,11 +46,9 @@ rank to claim in phase 0 (required, or the one just named), the claimed rank
 in phases 1 and 2, and on a free lead after a challenge the rank that was
 challenged. So in phase 1 offset 0 plays a card of the claimed rank.
 
-Rewards (to the player concerned, on the step it happens):
-    +1 per card to the claimant when nobody challenges the claim
-    challenge: +1 to the winner, -1 per card in the pile to the player who
-        picks it up
-    +10 to the winner when the game ends
+Rewards: zero-sum and terminal only. On the step the game ends the winner
+gets +1 and every other player -1 / (num_agents - 1). Every other step,
+including a truncation at the horizon, pays 0.
 
 Observation (float32, for the player to act; seats are relative to that
 player: seat k is the k-th player after them in turn order, seat 0 is
@@ -160,10 +158,6 @@ class Bluff(AECEnv):
             + NUM_PHASES
             + 2
         )
-
-        self._reward_card = 1.0
-        self._reward_challenge = 1.0
-        self._reward_win = 10.0
 
     @partial(jax.jit, static_argnums=(0,))
     def _empty_hand(self) -> FloatArray:
@@ -332,24 +326,23 @@ class Bluff(AECEnv):
     def step_env(
         self, rng: PRNGKeyArray, state: BluffState, action: IntArray
     ) -> tuple[BluffState, FloatArray, FloatArray, BoolArray, bool, dict[str, Any]]:
-        no_reward = jnp.zeros((self.num_agents,), dtype=jnp.float32)
         action = jnp.asarray(action, dtype=jnp.int32)
         player = state.current_player_idx
 
-        # Each phase returns (next state, reward, whether the claim was resolved).
+        # Each phase returns (next state, whether the claim was resolved).
 
         # phase 3: name the claimed rank (free lead)
-        def do_name_rank() -> tuple[BluffState, FloatArray, BoolArray]:
+        def do_name_rank() -> tuple[BluffState, BoolArray]:
             rank = self._offset_to_rank(state, action)
             next_state = state.replace(
                 phase=jnp.array(CLAIM, dtype=jnp.int32),
                 has_current_rank=jnp.array(True),
                 current_rank=rank,
             )
-            return next_state, no_reward, jnp.array(False)
+            return next_state, jnp.array(False)
 
         # phase 0: choose the claim size (1..MAX_CLAIM) of rank current_rank
-        def do_claim() -> tuple[BluffState, FloatArray, BoolArray]:
+        def do_claim() -> tuple[BluffState, BoolArray]:
             next_state = state.replace(
                 phase=jnp.array(PLAY, dtype=jnp.int32),
                 claim_size=jnp.minimum(action, MAX_CLAIM - 1) + 1,
@@ -359,10 +352,10 @@ class Bluff(AECEnv):
                 challenge_status=jnp.array(3, dtype=jnp.int32),
                 challenge_target_idx=player,
             )
-            return next_state, no_reward, jnp.array(False)
+            return next_state, jnp.array(False)
 
         # phase 1: pick the cards one at a time until claim_size are picked
-        def do_play() -> tuple[BluffState, FloatArray, BoolArray]:
+        def do_play() -> tuple[BluffState, BoolArray]:
             chosen_rank = self._offset_to_rank(state, action)
             picked = state.pending_play_hand.at[chosen_rank].add(1.0)
             picked_count = state.pending_play_count + 1
@@ -392,25 +385,20 @@ class Bluff(AECEnv):
             next_state = lax.cond(
                 picked_count >= state.claim_size, finish_play, continue_play
             )
-            return next_state, no_reward, jnp.array(False)
+            return next_state, jnp.array(False)
 
         # phase 2: the other players challenge or pass in turn order
-        def do_challenge() -> tuple[BluffState, FloatArray, BoolArray]:
+        def do_challenge() -> tuple[BluffState, BoolArray]:
             target = state.challenge_target_idx
             challenger = player
 
-            def resolve_challenge() -> tuple[BluffState, FloatArray, BoolArray]:
+            def resolve_challenge() -> tuple[BluffState, BoolArray]:
                 claim_is_true = (
                     state.pending_play_hand[state.claim_rank] == state.claim_size
                 )
                 loser = jnp.where(claim_is_true, challenger, target)
                 winner = jnp.where(claim_is_true, target, challenger)
                 next_hands = state.agent_hands.at[loser].add(state.pile_hand)
-
-                outcome_reward = no_reward.at[winner].add(self._reward_challenge)
-                outcome_reward = outcome_reward.at[loser].add(
-                    -state.pile_size.astype(jnp.float32) * self._reward_card
-                )
 
                 next_state = state.replace(
                     agent_hands=next_hands,
@@ -433,12 +421,12 @@ class Bluff(AECEnv):
                     current_rank=state.claim_rank,
                     free_lead=jnp.array(True),
                 )
-                return next_state, outcome_reward, jnp.array(True)
+                return next_state, jnp.array(True)
 
-            def pass_challenge() -> tuple[BluffState, FloatArray, BoolArray]:
+            def pass_challenge() -> tuple[BluffState, BoolArray]:
                 next_challenger = self._next_player(challenger)
 
-                def finish_no_challenge() -> tuple[BluffState, FloatArray, BoolArray]:
+                def finish_no_challenge() -> tuple[BluffState, BoolArray]:
                     next_player = self._next_player(target)
                     next_state = state.replace(
                         phase=jnp.array(CLAIM, dtype=jnp.int32),
@@ -451,14 +439,11 @@ class Bluff(AECEnv):
                         current_rank=(state.claim_rank + 1) % self.num_ranks,
                         free_lead=jnp.array(False),
                     )
-                    no_challenge_reward = no_reward.at[target].add(
-                        state.claim_size.astype(jnp.float32) * self._reward_card
-                    )
-                    return next_state, no_challenge_reward, jnp.array(True)
+                    return next_state, jnp.array(True)
 
-                def continue_challenge() -> tuple[BluffState, FloatArray, BoolArray]:
+                def continue_challenge() -> tuple[BluffState, BoolArray]:
                     next_state = state.replace(current_player_idx=next_challenger)
-                    return next_state, no_reward, jnp.array(False)
+                    return next_state, jnp.array(False)
 
                 return lax.cond(
                     next_challenger == target, finish_no_challenge, continue_challenge
@@ -466,7 +451,7 @@ class Bluff(AECEnv):
 
             return lax.cond(action == 0, resolve_challenge, pass_challenge)
 
-        next_state, reward, claim_resolved = lax.switch(
+        next_state, claim_resolved = lax.switch(
             state.phase, [do_claim, do_play, do_challenge, do_name_rank]
         )
 
@@ -475,7 +460,10 @@ class Bluff(AECEnv):
         empty_hand = next_state.agent_hand_sizes == 0
         game_over = claim_resolved & empty_hand.any()
         game_winner = empty_hand & game_over
-        reward = reward + jnp.where(game_winner, self._reward_win, 0.0)
+        loser_reward = -1.0 / (self.num_agents - 1)
+        reward = jnp.where(
+            game_over, jnp.where(game_winner, 1.0, loser_reward), 0.0
+        ).astype(jnp.float32)
 
         next_timestep = state.timestep + 1
         truncated = (~game_over) & (next_timestep >= self.horizon)
