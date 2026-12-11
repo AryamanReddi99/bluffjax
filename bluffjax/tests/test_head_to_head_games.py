@@ -36,7 +36,7 @@ ENV_KWARGS = {
     "seven_card_stud": dict(num_agents=2),
     "goofspiel": dict(num_agents=2),
     "bluff": dict(num_agents=3, horizon=150),
-    "kemps": dict(num_agents=4, comm_dim=2, horizon=60),
+    "kemps": dict(num_agents=4, comm_dim=2, max_game_steps=30),
     "werewolf": dict(num_agents=8, num_werewolves=2),
 }
 MIRRORED = [g for g in h2h.GAMES if h2h.GAMES[g].mirrored]

@@ -535,30 +535,6 @@ def eval_metrics(name: str, result: EvalResult) -> dict[str, FloatArray]:
 
 
 # =============================================================================
-# Kemps: hands cut off at the horizon
-# =============================================================================
-
-
-def kemps_horizon_cutoff(
-    env: ParallelEnv, state: Any, action: IntArray, done: BoolArray
-) -> BoolArray:
-    """(num_envs,) whether env.step cut the hand off at the horizon.
-
-    state: the (batched) states the actions were taken in; action:
-    (num_envs, num_agents); done: as returned by env.step. A Kemps hand ends
-    when somebody declares, on a real deal (everybody plays NOOP and the stock
-    can't refill the centre) or when it reaches the horizon. The env sets
-    `absorbing` in all three cases, so the cut-off is recognised here: the
-    hand is done although nobody declared and it wasn't a real deal.
-    """
-    game_action = action // env.comm_dim
-    declared = (game_action >= env.action_kemps).any(axis=-1)
-    all_noop = (game_action == env.action_noop).all(axis=-1)
-    can_refill = state.deck_idx + env.num_center <= state.deck.shape[-1]
-    return done & ~declared & ~(all_noop & ~can_refill)
-
-
-# =============================================================================
 # Host-side logging (called through jax.experimental.io_callback)
 # =============================================================================
 

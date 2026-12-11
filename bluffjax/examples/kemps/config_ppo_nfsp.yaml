@@ -37,8 +37,11 @@ env_kwargs:
   num_ranks: 13
   hand_size: 4
   num_suits: 4
-  comm_dim: 2  # signals per step; each action is (game action, signal)
-  horizon: 200  # hands cut off here are draws (truncations in training)
+  num_pregame_steps: 2  # tokens only the partner sees, before the deal
+  pregame_vocab: 8
+  comm_dim: 2  # public signals, one per signal step
+  signal_history: 4  # last signals of every player in the observation
+  max_game_steps: 200  # hands cut off here are draws (truncations in training)
 
 # comparison: win/loss/draw rates and return of the average and best-response
 # policies in compare_episodes hands, the learner as both partners of one team

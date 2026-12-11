@@ -5,10 +5,12 @@ Neural Fictitious Self-Play (Heinrich & Silver 2016, arXiv:1603.01121) with
 PPO as the best-response (BR) learner. All players share one BR network and
 one average-policy network (the observation is relative to the observer, so
 a player's partner is always n/2 seats on). Kemps is a simultaneous-move game
-(ParallelEnv): every player acts at every step, with one action that combines
-a game action (swap, NOOP, KEMPS, STOP KEMPS) and the public signal; the
-policy is a distribution over all these pairs, masked with
-env.get_avail_actions (a game action is legal with every signal).
+(ParallelEnv): every player acts at every step. A hand opens with pre-game
+steps (tokens only the partner sees), then signal steps (a public signal)
+and game steps (swap, NOOP, KEMPS, STOP KEMPS) alternate; all of them are
+ranges of one discrete action space, and the policy is a distribution over
+it masked with env.get_avail_actions (only the current step type's range is
+legal).
 
 - Policy mixing: at the start of every hand each player independently draws
   the policy it follows for the whole hand, the BR with probability
@@ -21,10 +23,9 @@ env.get_avail_actions (a game action is legal with every signal).
   hand ends at t (see parallel_nfsp_common.per_agent_gae). The env pays both
   partners their team's reward (+1 / -1 with two teams) when a declaration
   ends the hand, so each player is credited with its team's outcome.
-- Truncation: a hand cut off at the env horizon is not over (the env sets
-  absorbing on the cut-off too, so it is recognised by
-  parallel_nfsp_common.kemps_horizon_cutoff). It is not treated as terminal:
-  the decisions at the cut have no known outcome and are left out of the
+- Truncation: a hand cut off at the env horizon (max_game_steps game steps)
+  is not over: the env sets done without absorbing. It is not treated as
+  terminal: the decisions at the cut have no known outcome and are left out of the
   loss, and the decisions before bootstrap from their values. A real deal
   (everybody plays NOOP and the stock can't refill the centre) ends the hand
   with no score and is terminal.
@@ -38,7 +39,7 @@ env.get_avail_actions (a game action is legal with every signal).
   cut off at the horizon) are reported separately.
 - Game metrics (bluffjax/metrics/kemps.py: KEMPS and STOP KEMPS precision,
   interception and own-call rates of four of a kind, signal mutual
-  information, KEMPS latency) of every update's self-play rollout,
+  information, pre-game token entropy, KEMPS latency) of every update's self-play rollout,
   credited to the players they describe: game/<metric> over the players
   following the average policy in that hand, game_br/ over those following
   the BR, each rate with its number of events (n_...). Their per-hand part
@@ -64,9 +65,9 @@ Run directory, {save_dir}/{job_type}_{timestamp}/, made when the run starts
 Every checkpoint file holds the flax params, without a seed axis, of an
 ActorCriticDiscreteMLP(action_dim=env.num_actions, hidden_dim=fc_dim_size):
 input one player's observation (env.obs_from_state(state)[p], env.obs_dim
-floats), output (logits over the actions game_action * comm_dim + signal,
-value in env reward units). Mask the illegal swaps
-(env.get_avail_actions(state)[p]) before the softmax; the average policy's
+floats), output (logits over env.num_actions actions: game actions, signals
+and pre-game tokens, see Kemps; value in env reward units). Mask the illegal
+actions (env.get_avail_actions(state)[p]) before the softmax; the average policy's
 value head is untrained. Load a file with run_utils.load_params(path,
 network.init(rng, obs)), or both networks of a seed with
 parallel_nfsp_common.load_checkpoint.
@@ -105,7 +106,6 @@ from bluffjax.examples.parallel_nfsp_common import (
     evaluate_kemps,
     greedy_random_ties,
     init_sl_buffer,
-    kemps_horizon_cutoff,
     log_update,
     per_agent_gae,
     print_final_evals,
@@ -362,11 +362,8 @@ def make_train(config: dict) -> Callable[..., RunnerState]:
                 next_state, next_obs, reward, absorbing, done, info = jax.vmap(
                     env.step
                 )(step_keys, state_s, action)
-                # Cut off at the horizon, not over: done without absorbing,
-                # or (as this env sets absorbing then too) done without a
-                # declaration or a real deal.
-                cutoff = kemps_horizon_cutoff(env, state_s, action, done)
-                truncated = done[:, None] & (~absorbing | cutoff[:, None])
+                # Truncated at the horizon, not over: done without absorbing.
+                truncated = done[:, None] & ~absorbing
 
                 # Game metrics of this step. They need the step's player order
                 # (whose declaration counts), which env.step draws from its key

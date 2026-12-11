@@ -77,9 +77,9 @@ Click a game to play it.
 | Goofspiel | `goofspiel` | ≥2 | N(n+2)+n | N (13; `num_cards`) | Parallel | win rate; exploitability for n = 2, N ≤ 6 |
 | Bluff 🆕 | `bluff` | ≥2 | 270+54n | 13 | AEC | win rate |
 | Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 9+6n+5n² | 3n+2 | AEC | win rate |
-| Kemps 🆕 | `kemps` | 4, 6, 8, … | 104+n·c | (170+n/2)·c | Parallel | win rate |
+| Kemps 🆕 | `kemps` | 4, 6, 8, … | 139+8n | 180+n/2 | Parallel | win rate |
 
-<sub>🆕 not previously studied in RL. Sizes are for the default settings; <i>c</i> is the size of Kemps' communication channel (default 2).</sub>
+<sub>🆕 not previously studied in RL. Sizes are for the default settings (for Kemps: 2 pre-game steps with 8 private tokens, 2 public signals, the last 4 signals of every player observed).</sub>
 
 The new games each test something different:
 
@@ -87,7 +87,7 @@ The new games each test something different:
 - **7-Card Stud**: hands are revealed card by card across several betting rounds, giving long horizons and dense public information.
 - **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode.
 - **Werewolf**: the first JAX implementation of multi-round Werewolf with multiple roles (werewolves, seer, doctor, villagers).
-- **Kemps**: teams of two try to collect four of a kind, then must signal their partner publicly without the opposing team noticing.
+- **Kemps**: teams of two try to collect four of a kind, then must signal their partner publicly without the opposing team noticing; partners can only agree on a secret through private messages exchanged before the deal.
 
 **AEC vs. parallel.** In turn-based (AEC) games, `obs` and `action` belong to the player to move. In simultaneous-move (parallel) games, both have a leading `num_agents` axis. In both cases `reward` is a vector with one entry per agent.
 
@@ -148,7 +148,7 @@ Games take keyword arguments to change the table size and difficulty:
 print(bluffjax.available_envs())
 env = bluffjax.make("bluff", num_agents=4, num_decks=2)                 # bigger table, double deck
 env = bluffjax.make("texas_nolimit_holdem", num_agents=6, init_chips=200)
-env = bluffjax.make("kemps", num_agents=6, comm_dim=4)                  # three teams, wider signal channel
+env = bluffjax.make("kemps", num_agents=6, comm_dim=4)                  # three teams, more public signals
 ```
 
 ## 🔌 Wrappers

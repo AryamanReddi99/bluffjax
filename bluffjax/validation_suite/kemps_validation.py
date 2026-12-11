@@ -5,12 +5,14 @@ Checks every state/action/transition produced by random or checkpoint-driven
 rollouts against bluffjax/environments/kemps/rules.md and the implementation
 in bluffjax/environments/kemps/kemps.py.
 
-Covers card-uniqueness and rank-count invariants, KEMPS/STOP-KEMPS resolution
-correctness (recomputed independently from raw hand contents rather than by
-re-deriving kemps.py's own formula), the KEMPS-vs-CAUGHT simultaneous-
-declaration precedence rule, swap legality (invalid swap attempts must be
-silent no-ops, not corruption), and center-refresh vs. stock-exhaustion
-termination.
+Covers card-uniqueness and rank-count invariants, the step types (pre-game
+and signal steps record tokens and change no cards), KEMPS/STOP-KEMPS
+resolution correctness (recomputed independently from raw hand contents
+rather than by re-deriving kemps.py's own formula; with simultaneous
+declarations the reward must be that of one of the declarers, the first in
+the step's random player order), swap legality (invalid swap attempts must be
+silent no-ops, not corruption), center-refresh vs. stock-exhaustion
+termination, and truncation at the horizon (done, not absorbing).
 
 Kemps is a ParallelEnv: all 4 agents act simultaneously every step.
 
@@ -30,7 +32,7 @@ import numpy as np
 import pytest
 
 from bluffjax import make
-from bluffjax.environments.kemps.kemps import Kemps, KempsState
+from bluffjax.environments.kemps.kemps import GAME, PREGAME, Kemps, KempsState
 from bluffjax.validation_suite.common import (
     RuleCheckerBase,
     build_network,
@@ -63,11 +65,15 @@ class RuleChecker(RuleCheckerBase):
 
     def check_reset(self, state: KempsState) -> None:
         """Deals 4 face-down cards to each player and 4 face-up cards in a
-        row in the center at reset; communication starts all-zero."""
+        row in the center at reset; no pre-game token or signal sent yet."""
         self._check_card_uniqueness(-1, state)
         self._check_rank_counts_consistent(-1, state)
-        if not np.allclose(np.asarray(state.communication), 0.0):
-            self._fail(0, "setup/no_initial_signal", "communication must start all-zero")
+        if not (np.asarray(state.pregame_tokens) == -1).all():
+            self._fail(0, "setup/no_initial_token", "pre-game tokens must start unsent (-1)")
+        if not (np.asarray(state.signals) == -1).all():
+            self._fail(0, "setup/no_initial_signal", "signals must start unsent (-1)")
+        if int(state.timestep) != 0:
+            self._fail(0, "setup/timestep_zero", "timestep must start at 0")
         if int(state.deck_idx) != 0:
             self._fail(0, "setup/deck_idx_zero", "deck_idx must start at 0")
 
@@ -145,57 +151,48 @@ class RuleChecker(RuleCheckerBase):
 
     # -- declaration resolution -----------------------------------------------------
 
-    def _check_declaration_resolution(self, step, pre: KempsState, actions, reward) -> None:
-        """If multiple calls are declared in the same step, whichever type
-        the lowest-indexed declaring agent used is the one that resolves (if
-        only one type was declared, that type resolves regardless of index);
-        among agents declaring the winning type, the lowest-indexed one is
-        "the" caller. KEMPS checks the caller's partner for 4-of-a-kind;
-        CAUGHT checks the whole opposing team. Both are recomputed
-        independently from `agent_hand_counts`, not from kemps.py's own
-        `resolve_kemps`/`resolve_stop`."""
-        num_ranks_sq = self.env.num_ranks * self.env.num_ranks
-        action_kemps = num_ranks_sq + 1
-        action_stop = num_ranks_sq + 2
-        game_action = np.asarray(actions) // self.env.comm_dim
-
-        kemps_callers = np.where(game_action == action_kemps)[0]
-        stop_callers = np.where(game_action == action_stop)[0]
-        if len(kemps_callers) == 0 and len(stop_callers) == 0:
-            return  # no declaration this step
-
-        kemps_caller = kemps_callers.min() if len(kemps_callers) else None
-        stop_caller = stop_callers.min() if len(stop_callers) else None
-
-        if kemps_caller is not None and (stop_caller is None or kemps_caller < stop_caller):
-            resolving_type, caller = "kemps", int(kemps_caller)
+    def _declaration_reward(self, caller: int, call: int, hand_counts) -> np.ndarray:
+        """The rewards if `caller`'s declaration `call` is the one that counts.
+        KEMPS checks the caller's partner for four of a kind; STOP KEMPS d the
+        team of the player d seats on. The losing team gets a letter; team t
+        gets k / (k - 1) * (mean(letters) - letter_t)."""
+        n, k = self.env.num_agents, self.env.num_agents // 2
+        has_four = (hand_counts >= 4).any(axis=1)
+        caller_team = caller % k
+        letters = np.zeros(k)
+        if call == self.env.action_kemps:
+            if has_four[(caller + k) % n]:
+                letters[:] = 1.0
+                letters[caller_team] = 0.0
+            else:
+                letters[caller_team] = 1.0
         else:
-            resolving_type, caller = "stop", int(stop_caller)
+            accused = (caller + call - self.env.action_kemps) % k
+            accused_has_four = has_four[accused] or has_four[accused + k]
+            letters[accused if accused_has_four else caller_team] = 1.0
+        team_reward = k / (k - 1) * (letters.mean() - letters)
+        return team_reward[np.arange(n) % k]
 
-        team = lambda idx: idx % 2
+    def _check_declaration_resolution(self, step, pre: KempsState, game_action, reward) -> None:
+        """Only one declaration counts, the first declarer's in the step's
+        uniformly random player order (not returned by the env), whatever the
+        types. So the reward must be the one of some declarer's call, judged
+        on the hands at the start of the step; with a single declarer, or
+        declarers whose calls agree, it is exact."""
+        declarers = np.where(game_action >= self.env.action_kemps)[0]
+        if len(declarers) == 0:
+            return  # no declaration this step
         hand_counts = np.asarray(pre.agent_hand_counts)
         reward = np.asarray(reward)
-
-        if resolving_type == "kemps":
-            partner = (caller + 2) % self.env.num_agents
-            partner_has_4 = bool((hand_counts[partner] == 4).any())
-            win = partner_has_4
-        else:
-            opp_team = 1 - team(caller)
-            opp_mask = np.array([team(a) == opp_team for a in range(self.env.num_agents)])
-            opp_has_4 = bool(((hand_counts == 4).any(axis=1) & opp_mask).any())
-            win = opp_has_4
-
-        caller_team = team(caller)
-        expected = np.array(
-            [(1.0 if win else -1.0) if team(a) == caller_team else (-1.0 if win else 1.0) for a in range(self.env.num_agents)]
-        )
-        if not np.allclose(reward, expected, atol=1e-4):
+        candidates = [
+            self._declaration_reward(int(c), int(game_action[c]), hand_counts) for c in declarers
+        ]
+        if not any(np.allclose(reward, want, atol=1e-4) for want in candidates):
             self._fail(
                 step,
-                f"declaration/{resolving_type}_resolution",
-                f"resolving_type={resolving_type}, caller={caller}, win={win}: "
-                f"expected reward {expected}, got {reward}",
+                "declaration/resolution",
+                f"declarers={declarers.tolist()}, calls={game_action[declarers].tolist()}: "
+                f"reward {reward} is none of the declarers' outcomes {[c.tolist() for c in candidates]}",
             )
         if not np.isclose(reward.sum(), 0.0, atol=1e-4):
             self._fail(step, "declaration/zero_sum", f"declaration reward {reward} does not sum to 0")
@@ -210,7 +207,7 @@ class RuleChecker(RuleCheckerBase):
         if any_declare or all_noop:
             return
         num_ranks_sq = self.env.num_ranks * self.env.num_ranks
-        game_action = np.asarray(actions) // self.env.comm_dim
+        game_action = np.asarray(actions)
         pre_hand_counts = np.asarray(pre.agent_hand_counts)
         pre_center_counts = np.asarray(pre.center_counts)
         for agent in range(self.env.num_agents):
@@ -261,22 +258,62 @@ class RuleChecker(RuleCheckerBase):
             if not bool(jnp.asarray(avail[agent]).any()):
                 self._fail(step, "action/no_deadlock", f"agent {agent} has no legal action (NOOP should always be legal)")
 
+    # -- pre-game and signal steps ------------------------------------------------
+
+    def _check_token_step(self, step, kind: int, pre: KempsState, actions, post: KempsState, reward, done: bool) -> None:
+        """A pre-game step records every player's token at its position, a
+        signal step pushes every player's signal onto its history; neither
+        moves a card, pays a reward or ends the hand."""
+        env = self.env
+        actions = np.asarray(actions)
+        tokens = np.asarray(pre.pregame_tokens).copy()
+        signals = np.asarray(pre.signals).copy()
+        if kind == PREGAME:
+            tokens[:, int(pre.timestep)] = actions - env.pregame_offset
+        else:
+            signals = np.concatenate([(actions - env.signal_offset)[:, None], signals[:, :-1]], axis=1)
+        if not np.array_equal(np.asarray(post.pregame_tokens), tokens):
+            self._fail(step, "pregame/tokens_recorded", f"tokens {np.asarray(post.pregame_tokens).tolist()} != {tokens.tolist()}")
+        if not np.array_equal(np.asarray(post.signals), signals):
+            self._fail(step, "signal/history_pushed", f"signals {np.asarray(post.signals).tolist()} != {signals.tolist()}")
+        for field in ("agent_hands", "center_cards", "deck_idx"):
+            if not np.array_equal(np.asarray(getattr(post, field)), np.asarray(getattr(pre, field))):
+                self._fail(step, "token_step/no_card_moves", f"{field} changed at a pre-game or signal step")
+        if done or not np.allclose(np.asarray(reward), 0.0):
+            self._fail(step, "token_step/no_end", "a pre-game or signal step must not end the hand or pay")
+
+    # -- end of a hand ----------------------------------------------------------------
+
+    def _check_end(self, step, pre: KempsState, post: KempsState, any_declare: bool, real_deal: bool, done: bool) -> None:
+        """A declaration or a real deal ends the hand (absorbing); a hand that
+        reaches the horizon otherwise is truncated: done, not absorbing."""
+        over = any_declare or real_deal
+        truncated = not over and int(pre.timestep) + 1 >= self.env.horizon
+        if done != (over or truncated):
+            self._fail(step, "end/done", f"done={done}, declared={any_declare}, real_deal={real_deal}, truncated={truncated}")
+        if np.asarray(post.absorbing).tolist() != [over] * self.env.num_agents:
+            self._fail(step, "end/absorbing", f"absorbing={np.asarray(post.absorbing).tolist()} but the hand {'ended' if over else 'did not end'}")
+
     # -- top-level dispatch ------------------------------------------------------
 
     def validate_transition(self, step, pre: KempsState, actions, avail, post: KempsState, reward, done: bool) -> None:
         self._check_avail_nonempty(step, avail)
         self._check_action_legal(step, avail, actions)
+        kind = int(self.env.step_type(pre.timestep))
+        if kind != GAME:
+            self._check_token_step(step, kind, pre, actions, post, reward, done)
+            return
 
-        num_ranks_sq = self.env.num_ranks * self.env.num_ranks
-        action_noop, action_kemps, action_stop = num_ranks_sq, num_ranks_sq + 1, num_ranks_sq + 2
-        game_action = np.asarray(actions) // self.env.comm_dim
-        any_declare = bool(((game_action == action_kemps) | (game_action == action_stop)).any())
-        all_noop = bool((game_action == action_noop).all())
+        game_action = np.asarray(actions)
+        any_declare = bool((game_action >= self.env.action_kemps).any())
+        all_noop = bool((game_action == self.env.action_noop).all())
+        can_refill = int(pre.deck_idx) + self.env.num_center <= int(pre.deck.shape[0])
 
-        self._check_declaration_resolution(step, pre, actions, reward)
-        self._check_swap_legality_and_noop_safety(step, pre, post, actions, any_declare, all_noop)
+        self._check_declaration_resolution(step, pre, game_action, reward)
+        self._check_swap_legality_and_noop_safety(step, pre, post, game_action, any_declare, all_noop)
         self._check_all_noop_behavior(step, pre, post, all_noop, any_declare, reward)
         self._check_live_card_count_shrinks_only_on_refresh(step, pre, post, all_noop, any_declare)
+        self._check_end(step, pre, post, any_declare, all_noop and not any_declare and not can_refill, done)
         self._check_card_uniqueness(step, post)
         self._check_rank_counts_consistent(step, post)
         self._check_hand_size_constant(step, post)
@@ -293,7 +330,7 @@ def rollout_and_validate(env: Kemps, kind, network, params, num_episodes: int, s
 
 
 def test_random_agent_rollouts_conform_to_rules() -> None:
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     checker = rollout_and_validate(env, "random", None, None, RANDOM_EPISODES, seed=DEFAULT_SEED)
     checker.assert_no_violations()
 
@@ -330,6 +367,7 @@ def _hand_for_rank(rank, num_suits):
 
 
 def _make_state(env: Kemps, agent_hands, center_cards, deck=None, deck_idx=0) -> KempsState:
+    """A state at the first game step (after the pre-game and one signal step)."""
     agent_hands = jnp.array(agent_hands, dtype=jnp.int32)
     center_cards = jnp.array(center_cards, dtype=jnp.int32)
 
@@ -348,22 +386,20 @@ def _make_state(env: Kemps, agent_hands, center_cards, deck=None, deck_idx=0) ->
         center_counts=center_counts,
         deck=jnp.array(deck, dtype=jnp.int32),
         deck_idx=jnp.int32(deck_idx),
-        communication=jnp.zeros((env.num_agents, env.comm_dim), dtype=jnp.float32),
+        pregame_tokens=jnp.zeros((env.num_agents, env.num_pregame_steps), dtype=jnp.int32),
+        signals=jnp.full((env.num_agents, env.signal_history), -1, dtype=jnp.int32).at[:, 0].set(0),
         absorbing=jnp.zeros(env.num_agents, dtype=bool),
         done=False,
-        timestep=0,
+        timestep=env.num_pregame_steps + 1,
     )
 
 
 def _noop_action(env: Kemps) -> int:
-    num_ranks_sq = env.num_ranks * env.num_ranks
-    return (num_ranks_sq) * env.comm_dim  # NOOP with comm_signal=0
+    return env.action_noop
 
 
 def _declare_action(env: Kemps, kind: str) -> int:
-    num_ranks_sq = env.num_ranks * env.num_ranks
-    game_action = num_ranks_sq + (1 if kind == "kemps" else 2)
-    return game_action * env.comm_dim
+    return env.action_kemps + (0 if kind == "kemps" else 1)
 
 
 def test_edge_truthful_kemps_call_rewards_caller_team() -> None:
@@ -371,7 +407,7 @@ def test_edge_truthful_kemps_call_rewards_caller_team() -> None:
     if true, the caller's team gets +1 and the other team -1. Agent 0 calls
     KEMPS; its partner (agent 2, since partner=(idx+2)%4) genuinely holds
     four 7s."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [
         [8, 9, 10, 11],
@@ -395,7 +431,7 @@ def test_edge_false_kemps_call_penalizes_caller_team() -> None:
     """If the KEMPS call is wrong, the outcome reverses: agent 0 calls
     KEMPS but its partner (agent 2) does NOT hold four-of-a-kind, so the
     caller's team loses."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [
         [8, 9, 10, 11],
@@ -418,7 +454,7 @@ def test_edge_truthful_caught_call_rewards_accusing_team() -> None:
     """CAUGHT checks whether any member of the opposing team currently
     holds four-of-a-kind; if true, the accusing team gets +1 and the
     accused team -1."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [
         [8, 9, 10, 11],
@@ -438,14 +474,12 @@ def test_edge_truthful_caught_call_rewards_accusing_team() -> None:
     assert reward[1] == -1.0 and reward[3] == -1.0, "accused team (1,3) should each get -1"
 
 
-def test_edge_lowest_index_declaration_type_resolves_on_conflict() -> None:
-    """Whichever type the lowest-indexed declaring agent used is the one
-    that resolves. Agent 1 declares CAUGHT and agent 2 declares KEMPS in the
-    same step -- since 1 < 2, CAUGHT must resolve, not KEMPS. This is
-    subtler than kemps.py's own inline comment ("KEMPS takes precedence if
-    both declared") suggests: the actual rule compares caller indices."""
-    env = make("kemps", num_agents=4, horizon=200)
-    rng = jax.random.PRNGKey(0)
+def test_edge_first_declarer_in_the_step_order_resolves_on_conflict() -> None:
+    """Only the first declarer in the step's player order counts, whatever
+    the types. Agent 1 declares CAUGHT (false: team 0 holds no four of a
+    kind) and agent 2 declares KEMPS (false: agent 0 holds none either) in the
+    same step: whoever comes first in the order loses for its team."""
+    env = make("kemps", num_agents=4)
     # Each hand holds 4 DISTINCT ranks (0-3), one per suit -- deliberately
     # NOT four-of-a-kind for any agent (a naive [8,9,10,11]-style "junk"
     # hand is a trap here: with num_suits=4, any 4 consecutive card indices
@@ -458,20 +492,14 @@ def test_edge_lowest_index_declaration_type_resolves_on_conflict() -> None:
     ]
     center = [16, 20, 24, 28]
     state = _make_state(env, hands, center)
-
-    # Agent 1 (team 1) declares CAUGHT (accusing team 0 = agents 0,2); no
-    # member of team 0 actually holds four-of-a-kind here, so if CAUGHT
-    # resolves, the false accusation should penalize agent 1's own team.
-    # Agent 2 (team 0) simultaneously declares KEMPS.
     actions = jnp.array([_noop_action(env), _declare_action(env, "stop"), _declare_action(env, "kemps"), _noop_action(env)])
-    next_state, obs, reward, absorbing, done, info = env.step_env(rng, state, actions)
 
-    reward = np.asarray(reward)
-    # If CAUGHT (agent 1, team 1) resolves and is false: team 1 gets -1, team 0 gets +1.
-    assert reward[1] == -1.0 and reward[3] == -1.0, (
-        f"CAUGHT (lower-indexed declarer, agent 1) should resolve, not KEMPS (agent 2); reward={reward}"
-    )
-    assert reward[0] == 1.0 and reward[2] == 1.0
+    # Agent 1 first: its false CAUGHT costs team 1.
+    reward = np.asarray(env._step_in_order(state, actions, jnp.array([1, 2, 0, 3]))[2])
+    assert np.array_equal(reward, [1.0, -1.0, 1.0, -1.0]), reward
+    # Agent 2 first: its false KEMPS costs team 0.
+    reward = np.asarray(env._step_in_order(state, actions, jnp.array([2, 1, 0, 3]))[2])
+    assert np.array_equal(reward, [-1.0, 1.0, -1.0, 1.0]), reward
 
 
 def test_edge_invalid_swap_attempt_is_silent_noop() -> None:
@@ -479,7 +507,7 @@ def test_edge_invalid_swap_attempt_is_silent_noop() -> None:
     from center) must not corrupt state -- it's simply not applied for
     that agent, while other agents' legal swaps in the same step still go
     through."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [
         [0, 4, 8, 12],  # agent 0: ranks 0,1,2,3 -- does NOT hold rank 10
@@ -491,9 +519,9 @@ def test_edge_invalid_swap_attempt_is_silent_noop() -> None:
     state = _make_state(env, hands, center)
 
     # Agent 0 attempts an ILLEGAL swap: lose_rank=10 (not held), gain_rank=12 (in center).
-    illegal_swap = (10 * env.num_ranks + 12) * env.comm_dim
+    illegal_swap = 10 * env.num_ranks + 12
     # Agent 1 attempts a LEGAL swap: lose_rank=4 (holds card 16), gain_rank=12 (in center).
-    legal_swap = (4 * env.num_ranks + 12) * env.comm_dim
+    legal_swap = 4 * env.num_ranks + 12
 
     actions = jnp.array([illegal_swap, legal_swap, _noop_action(env), _noop_action(env)])
     next_state, obs, reward, absorbing, done, info = env.step_env(rng, state, actions)
@@ -511,7 +539,7 @@ def test_edge_all_noop_refreshes_center_from_deck() -> None:
     """Once nobody wants the exposed center cards, they are discarded for
     the round and four fresh cards are dealt. All 4 agents NOOP -> the
     center is fully replaced by the next 4 undealt deck cards."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [[0, 4, 8, 12], [16, 20, 24, 28], [32, 36, 40, 44], [1, 5, 9, 13]]
     center = [48, 49, 50, 51]
@@ -532,7 +560,7 @@ def test_edge_all_noop_refreshes_center_from_deck() -> None:
 def test_edge_all_noop_with_exhausted_stock_ends_in_scoreless_draw() -> None:
     """If the stock can't supply 4 more cards, the hand ends in a
     scoreless draw."""
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
     rng = jax.random.PRNGKey(0)
     hands = [[0, 4, 8, 12], [16, 20, 24, 28], [32, 36, 40, 44], [1, 5, 9, 13]]
     center = [48, 49, 50, 51]
@@ -567,7 +595,7 @@ def main() -> None:
     if not args.random and args.checkpoint is None:
         parser.error("pass --checkpoint PATH or --random")
 
-    env = make("kemps", num_agents=4, horizon=200)
+    env = make("kemps", num_agents=4)
 
     if args.random:
         kind, network, params = "random", None, None

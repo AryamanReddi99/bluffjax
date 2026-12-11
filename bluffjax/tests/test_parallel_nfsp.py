@@ -6,7 +6,8 @@ scripts):
   reference on training-style Goofspiel and Kemps rollouts (auto-resets,
   rollout cut-offs, hands cut off at the horizon, team rewards) and on
   crafted trajectories with hand-computed values;
-- Kemps horizon cut-offs against an oracle (the same step without a horizon);
+- Kemps truncations (done without absorbing) against an oracle (the same
+  step without a horizon);
 - the reservoir against sequential Algorithm R with the same draws;
 - short real runs of all four scripts: BR / average-policy flags constant
   within each agent's game (also across updates) and redrawn at reset, every
@@ -32,7 +33,7 @@ import jax.numpy as jnp
 import pytest
 
 from bluffjax import make
-from bluffjax.environments.kemps.kemps import Kemps
+from bluffjax.environments.kemps.kemps import GAME, PREGAME, SIGNAL, Kemps
 
 KEY = jax.random.PRNGKey(0)
 
@@ -67,8 +68,8 @@ def _scripts():
 def kemps_policy_logits(env, mask, p_declare):
     """Random legal actions; a declaration is chosen with weight p_declare
     relative to every other legal action (p_declare = 0: never declare)."""
-    game_action = jnp.arange(env.num_actions) // env.comm_dim
-    declare = game_action >= env.action_kemps
+    actions = jnp.arange(env.num_actions)
+    declare = (actions >= env.action_kemps) & (actions < env.num_game_actions)
     weight = jnp.where(declare, jnp.log(jnp.maximum(p_declare, 1e-30)), 0.0)
     weight = jnp.where(declare & (p_declare == 0), -jnp.inf, weight)
     return jnp.where(mask, weight, -jnp.inf)
@@ -85,8 +86,11 @@ def training_rollout(common, env, num_envs, num_steps, seed, p_declare=None):
             num_ranks=env.num_ranks,
             hand_size=env.hand_size,
             num_suits=env.num_suits,
+            num_pregame_steps=env.num_pregame_steps,
+            pregame_vocab=env.pregame_vocab,
             comm_dim=env.comm_dim,
-            horizon=10**9,
+            signal_history=env.signal_history,
+            max_game_steps=10**8,
         )
         if is_kemps
         else None
@@ -107,15 +111,13 @@ def training_rollout(common, env, num_envs, num_steps, seed, p_declare=None):
             action = jax.random.categorical(k_action, logits, axis=-1)
             keys = jax.random.split(k_step, num_envs)
             ns, _, reward, absorbing, done, _ = jax.vmap(env.step)(keys, s, action)
+            truncated = done[:, None] & ~absorbing
             if is_kemps:
-                cutoff = common.kemps_horizon_cutoff(env, s, action, done)
-                truncated = done[:, None] & (~absorbing | cutoff[:, None])
                 # oracle: the same step (same env rng) without a horizon
                 step_keys = jax.vmap(lambda k: jax.random.split(k)[0])(keys)
                 done_big = jax.vmap(big.step_env)(step_keys, s, action)[4]
                 oracle = done & ~done_big
             else:
-                truncated = done[:, None] & ~absorbing
                 oracle = jnp.zeros_like(done)
             length = length + 1
             out = (reward, done, truncated, oracle, length)
@@ -139,10 +141,10 @@ def rollouts(common):
     out["goofspiel_2p"] = training_rollout(common, make("goofspiel", num_agents=2), 6, 60, 0)
     out["goofspiel_3p"] = training_rollout(common, make("goofspiel", num_agents=3), 5, 55, 1)
     out["kemps_4p"] = training_rollout(
-        common, make("kemps", num_agents=4, horizon=7), 12, 80, 2, p_declare=0.2
+        common, make("kemps", num_agents=4, max_game_steps=3), 12, 80, 2, p_declare=0.2
     )
     out["kemps_6p"] = training_rollout(
-        common, make("kemps", num_agents=6, horizon=5), 10, 60, 3, p_declare=0.15
+        common, make("kemps", num_agents=6, max_game_steps=2), 10, 60, 3, p_declare=0.15
     )
     return out
 
@@ -386,7 +388,7 @@ def test_per_agent_q_lambda_crafted(common):
 
 
 # =============================================================================
-# Kemps horizon cut-offs
+# Kemps truncations at the horizon
 # =============================================================================
 
 
@@ -394,29 +396,33 @@ def test_per_agent_q_lambda_crafted(common):
 def test_kemps_cutoff_matches_oracle(rollouts, name):
     reward, done, truncated, oracle, length = rollouts[name]
     np.testing.assert_array_equal(truncated, np.broadcast_to(oracle[..., None], truncated.shape))
-    horizon = {"kemps_4p": 7, "kemps_6p": 5}[name]
+    horizon = {"kemps_4p": 2 + 2 * 3, "kemps_6p": 2 + 2 * 2}[name]  # env steps
     assert (length[oracle] == horizon).all()
     assert (reward[oracle] == 0).all()
     assert (length[done] <= horizon).all()
 
 
-@pytest.mark.parametrize("horizon, cut", [(8, True), (9, False), (20, False)])
-def test_kemps_real_deal_is_not_a_cutoff(common, horizon, cut):
-    """Everybody plays NOOP: 8 sweeps empty the 32-card stock, the 9th NOOP
-    step is a real deal. With horizon 8 the hand is cut off first."""
-    env = make("kemps", num_agents=4, horizon=horizon)
+@pytest.mark.parametrize("max_game_steps, cut", [(8, True), (9, False), (20, False)])
+def test_kemps_real_deal_is_not_a_cutoff(max_game_steps, cut):
+    """Everybody plays NOOP at every game step: 8 sweeps empty the 32-card
+    stock, the 9th all-NOOP game step is a real deal (absorbing). With 8 game
+    steps the hand is truncated first (not absorbing)."""
+    env = make("kemps", num_agents=4, max_game_steps=max_game_steps)
     state, _ = env.reset(KEY)
-    noop = jnp.full((4,), env.action_noop * env.comm_dim, jnp.int32)
     step = jax.jit(env.step_env)
-    for t in range(9):
-        next_state, _, reward, absorbing, done, _ = step(KEY, state, noop)
+    noop = jnp.full((4,), env.action_noop, jnp.int32)
+    token = {PREGAME: env.pregame_offset, SIGNAL: env.signal_offset}
+    game_steps = 0
+    for t in range(env.horizon):
+        kind = int(env.step_type(state.timestep))
+        action = noop if kind == GAME else jnp.full((4,), token[kind], jnp.int32)
+        game_steps += kind == GAME
+        state, _, reward, absorbing, done, _ = step(KEY, state, action)
         if done:
             break
-        state = next_state
-    assert t + 1 == min(horizon, 9) and bool(done)
+    assert game_steps == min(max_game_steps, 9) and bool(done)
     np.testing.assert_array_equal(np.asarray(reward), 0.0)
-    batched = jax.tree_util.tree_map(lambda x: jnp.asarray(x)[None], state)
-    assert bool(common.kemps_horizon_cutoff(env, batched, noop[None], done[None])[0]) == cut
+    assert bool(absorbing.any()) == (not cut)
 
 
 # =============================================================================
@@ -493,7 +499,7 @@ def tiny_config(name, **extra):
         fc_dim_size=16, anticipatory_eta=0.3, sl_reservoir_capacity=200,
         sl_batch_size=32, sl_num_steps_per_update=2, sl_lr=3e-4,
         env_name=game, seed=0, num_seeds=2,
-        env_kwargs={"num_agents": 2} if game == "goofspiel" else {"num_agents": 4, "horizon": 4},
+        env_kwargs={"num_agents": 2} if game == "goofspiel" else {"num_agents": 4, "max_game_steps": 2},
         compare=True, compare_mode="random", compare_with="",
         compare_network_type="actor_critic" if algo == "ppo" else "actor",
         compare_episodes=16, compare_interval=2, project="bluffjax",
@@ -603,7 +609,7 @@ def test_real_run_mixing_targets_and_reservoir(common, monkeypatch, tmp_path, na
         np.testing.assert_array_equal(done, np.broadcast_to(game_end[:, None], done.shape))
         assert not truncated.any()
     else:
-        horizon = config["env_kwargs"]["horizon"]
+        horizon = make("kemps", **config["env_kwargs"]).horizon  # env steps
         cut = truncated.any(-1)
         assert (truncated == cut[..., None]).all() and (cut <= done).all()
         assert (length[cut] == horizon).all() and (rewards[cut] == 0).all()
@@ -657,7 +663,11 @@ def test_real_run_mixing_targets_and_reservoir(common, monkeypatch, tmp_path, na
                 assert row[f"{prefix}/n_player_games"] == (ended & mode).sum()
                 assert row[f"{prefix}/n_choices"] == (mode & ~ended).sum()
             else:
-                assert row[f"{prefix}/n_decisions"] == mode.sum()
+                # the signals of the agents' signal steps (step type from the
+                # env steps since the hand started)
+                env = make("kemps", **config["env_kwargs"])
+                is_signal = np.asarray(env.step_type(length[sl] - 1)) == SIGNAL
+                assert row[f"{prefix}/n_signals"] == (mode & is_signal[..., None]).sum()
     # results.jsonl holds exactly what wandb gets, with the seed and wall time
     from bluffjax.examples.run_utils import read_results
 
@@ -861,8 +871,16 @@ def test_main_writes_results_and_checkpoints(common, monkeypatch, tmp_path, name
             assert row["wall_time"] >= 0
             for prefix in ("game", "game_br"):
                 assert all(f"{prefix}/{rate}" in row for rate in gm.rate_names)
-            n_key = "n_player_rounds" if game == "goofspiel" else "n_decisions"
-            assert row[f"game/{n_key}"] + row[f"game_br/{n_key}"] == T * N * env.num_agents
+            if game == "goofspiel":
+                total = row["game/n_player_rounds"] + row["game_br/n_player_rounds"]
+                assert total == T * N * env.num_agents
+            else:  # every player's signal and pre-game steps, not its game steps
+                total = sum(
+                    row[f"{prefix}/{n_key}"]
+                    for prefix in ("game", "game_br")
+                    for n_key in ("n_signals", "n_pregame_tokens")
+                )
+                assert 0 < total < T * N * env.num_agents
             evaluated = u % config["compare_interval"] == 0 or u == U - 1
             assert ("win_rate_vs_random" in row) == evaluated
 
@@ -1157,9 +1175,10 @@ def test_goofspiel_evaluation_three_players(common):
     assert abs(win.mean() - 1 / 3) < 0.05
 
 
-@pytest.mark.parametrize("horizon", [3, 200])
-def test_kemps_evaluation(common, horizon):
-    env = make("kemps", num_agents=4, horizon=horizon)
+@pytest.mark.parametrize("max_game_steps", [3, 200])
+def test_kemps_evaluation(common, max_game_steps):
+    env = make("kemps", num_agents=4, max_game_steps=max_game_steps)
+    horizon = env.horizon  # env steps
     rand = _random_policy(common)
 
     def never_declare(params, obs, mask, rng):
@@ -1173,7 +1192,7 @@ def test_kemps_evaluation(common, horizon):
     np.testing.assert_array_equal(win + loss + draw, 1.0)
     assert (np.asarray(result.length) <= horizon).all()
     np.testing.assert_array_equal(np.asarray(result.ret)[draw == 1], 0.0)
-    if horizon == 200:
+    if max_game_steps == 200:
         assert abs(win.mean() - loss.mean()) < 5 * 2 * np.sqrt(0.25 / n)
     result = jax.jit(
         lambda k: common.evaluate_kemps(env, never_declare, None, never_declare, None, 64, k)
@@ -1185,7 +1204,7 @@ def test_kemps_evaluation(common, horizon):
     result = jax.jit(
         lambda k: common.evaluate_kemps(env, never_declare, None, rand, None, n, k)
     )(KEY)
-    if horizon == 200:  # random players' calls are almost always wrong
+    if max_game_steps == 200:  # random players' calls are almost always wrong
         assert float(result.win.mean()) > 0.9
     # partners are paid the same, the teams opposite amounts
     seats = common.rotating_teams(KEY, 64, env._team_id(jnp.arange(4)), 2)
