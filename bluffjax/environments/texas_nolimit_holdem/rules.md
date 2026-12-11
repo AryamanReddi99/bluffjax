@@ -62,9 +62,10 @@ the pot, split evenly among ties.
   across hands, because hands do not share state.
 - Pre-flop, the small blind acts first.
 - A betting round ends once (consecutive checks/calls) reaches the number of players who are still active and not already all-in.
-- `obs_dim = 54`: dims 0-51 one-hot own hole cards + currently-visible community cards,
+- `obs_dim = 74 + num_agents`: dims 0-51 one-hot own hole cards + currently-visible community cards,
   dim 52 = current player's own total chips committed this hand, dim 53 = the maximum
-  chips committed by any player this hand.
+  chips committed by any player this hand, dims 54-73 one-hot raise count (0-4) for each of the
+  4 betting rounds, then a one-hot of the player's position relative to the small blind.
 - **Action space, `num_actions = 5`**. Let
   `pot = sum(chips_in)` be the **total chips already committed by all players this
   hand**, `half_pot = floor(pot / 2)`, `max_round` the
