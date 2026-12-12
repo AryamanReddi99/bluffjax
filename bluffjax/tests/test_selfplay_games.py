@@ -204,7 +204,7 @@ def test_configs_are_leducs(game):
             expected.add("vf_clip")
         assert differ == expected, differ
         assert mine["env_kwargs"] == OmegaConf.to_container(nfsp["env_kwargs"])
-        assert mine["num_timesteps"] == 1e8 and mine["wandb"] is False
+        assert mine["num_timesteps"] == 1e9 and mine["wandb"] is False
     if game == "bluff":
         assert mine["env_kwargs"]["horizon"] == 500
 

@@ -1,25 +1,25 @@
-# Self-play PQN for Goofspiel (goofspiel_pqn.py). 1e8 env samples per seed
-# (1525 updates of 1024 envs x 64 steps), 5 seeds. Every env step is one
-# decision of each of the num_agents players. The Q-learner's settings are
-# PQN-NFSP's best response (config_pqn_nfsp.yaml).
-num_timesteps: 1e8
+# Self-play PQN for Goofspiel (goofspiel_pqn.py). 1e9 env samples per seed.
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json). Every env step is one
+# decision of each of the num_agents players.
+num_timesteps: 1000000000.0
 num_envs: 1024
-num_steps_per_env_per_update: 64
-num_epochs: 4
-num_minibatches: 32  # as PQN-NFSP: more, smaller Q updates
+num_steps_per_env_per_update: 128
+num_epochs: 8
+num_minibatches: 2
 
-lr: 2.5e-4
-lr_final_frac: 0.1  # linear decay to lr * lr_final_frac over all gradient steps
-optimizer: radam  # adam or radam (purejaxql's)
+lr: 6.25e-05
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
+optimizer: adam  # adam or radam (purejaxql's)
 # epsilon of the epsilon-greedy policy, linear from start_e to end_e over the
 # first exploration_fraction of the run
-start_e: 0.06
-end_e: 0.0
-exploration_fraction: 1.0
-q_lambda: 0.65
-max_grad_norm: 10
-gamma: 1.0  # undiscounted, as PQN-NFSP
-fc_dim_size: 128
+start_e: 1.0
+end_e: 0.0025
+exploration_fraction: 0.05
+q_lambda: 0.6000000000000001
+max_grad_norm: 0.5
+gamma: 0.995
+fc_dim_size: 64
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
 # sweep="{lr: [1e-4, 3e-4], q_lambda: [0.65, 0.9]}" on the command line; see
@@ -37,7 +37,7 @@ env_kwargs:
 # Exact evaluation (two players, num_cards <= 6): exploitability and exact
 # value against random of the greedy policy every exact_eval_interval updates
 # and after the last one (0 turns it off)
-exact_eval_interval: 10
+exact_eval_interval: 100
 
 # Evaluation against uniformly random bids (*_vs_random), every
 # compare_interval updates and after the last one

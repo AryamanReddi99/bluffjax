@@ -110,3 +110,37 @@ def test_uniform_exploitability():
     probs = probs / probs.sum(-1, keepdims=True)
     goof = float(GE.exploitability(tables, probs))
     assert goof == pytest.approx(score.UNIFORM_EXPLOITABILITY[("goofspiel", 5)], abs=1e-5)
+
+
+def test_set_value_keeps_comment_and_other_lines():
+    from bluffjax.benchmarking.tuning.freeze import set_value
+
+    text = "lr: 2.5e-4  # step size\nlr_final_frac: 1.0\nnested:\n  lr: 1\n"
+    assert set_value(text, "lr", 0.001) == (
+        "lr: 0.001  # step size\nlr_final_frac: 1.0\nnested:\n  lr: 1\n"
+    )
+    assert set_value(text, "sizes", [3]) is None
+    assert set_value("sizes: [20000]\n", "sizes", [2500]) == "sizes: [2500]\n"
+    assert yaml.safe_load(set_value("lr: 1\n", "lr", 5e-05)) == {"lr": 5e-05}
+    assert yaml.safe_load(set_value("n: 1\n", "n", 1e9)) == {"n": 1e9}
+
+
+def test_frozen_configs_are_in_every_game_config():
+    """Every frozen configuration is the committed configuration's settings,
+    and every game's config of that method runs them."""
+    from bluffjax.benchmarking.tuning import freeze as F
+
+    path = os.path.join(os.path.dirname(S.__file__), "frozen.json")
+    if not os.path.exists(path):
+        pytest.skip("no method frozen yet")
+    with open(path) as f:
+        frozen = json.load(f)
+    for method, entry in frozen.items():
+        assert entry["settings"] == F.frozen_settings(method, entry["config_index"])
+        for game in F.GAMES:
+            with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
+                config = yaml.safe_load(f)
+            for key, value in entry["settings"].items():
+                if key in F.EVALUATION_ONLY and key not in config:
+                    continue
+                assert config[key] == value, (method, game, key)

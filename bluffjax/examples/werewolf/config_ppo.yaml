@@ -1,27 +1,27 @@
 # Self-play PPO for Werewolf (werewolf_ppo.py).
-# The method's settings are leduc/config_ppo.yaml's, the same in every
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json), the same in every
 # game but for vf_clip (set per game) and the env.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
 num_minibatches: 4
 
-lr: 2.5e-4
+lr: 0.000125
 lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
-gamma: 0.99
-gae_lambda: 0.95
-clip_eps: 0.2
+gamma: 0.96
+gae_lambda: 0.9875
+clip_eps: 0.1
 # 0.2 x 9.61: the std of one player's (its team's) return per game
 # under uniformly random play (20,000 games)
 vf_clip: 1.9
-ent_coef: 0.01
+ent_coef: 0.16
 ent_final_frac: 1.0  # entropy coefficient decays linearly to ent_coef * ent_final_frac (1.0: constant)
-vf_coef: 1.0
-max_grad_norm: 0.5
-fc_dim_size: 128
+vf_coef: 0.5
+max_grad_norm: 0.25
+fc_dim_size: 256
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
 # sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line (see

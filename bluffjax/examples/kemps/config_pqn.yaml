@@ -1,24 +1,24 @@
 # Self-play PQN for Kemps (kemps_pqn.py).
-# The method's settings are leduc/config_pqn.yaml's, the same in every
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json), the same in every
 # game; only the env differs.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
-num_steps_per_env_per_update: 64
-num_epochs: 4
-num_minibatches: 4
+num_steps_per_env_per_update: 128
+num_epochs: 8
+num_minibatches: 2
 
-lr: 2.5e-4
+lr: 6.25e-05
 lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
 optimizer: adam  # adam or radam
 start_e: 1.0
-end_e: 0.005
-exploration_fraction: 0.1  # epsilon decays linearly over this share of the run
-q_lambda: 0.9
+end_e: 0.0025
+exploration_fraction: 0.05  # epsilon decays linearly over this share of the run
+q_lambda: 0.6000000000000001
 max_grad_norm: 0.5
-gamma: 0.99
-fc_dim_size: 128
+gamma: 0.995
+fc_dim_size: 64
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
 # sweep="{lr: [1e-4, 3e-4], q_lambda: [0.65, 0.9]}" on the command line (see

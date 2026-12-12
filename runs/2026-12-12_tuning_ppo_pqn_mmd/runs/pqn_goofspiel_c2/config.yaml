@@ -1,0 +1,35 @@
+num_timesteps: 1000000000.0
+num_envs: 1024
+num_steps_per_env_per_update: 32
+num_epochs: 8
+num_minibatches: 16
+lr: 0.000125
+lr_final_frac: 0.0
+optimizer: adam
+start_e: 1.0
+end_e: 0.02
+exploration_fraction: 0.025
+q_lambda: 0.9
+max_grad_norm: 4.0
+gamma: 0.98
+fc_dim_size: 128
+sweep: null
+max_vmap_instances: 24
+env_name: goofspiel
+seed: 1000
+num_seeds: 3
+env_kwargs:
+  num_agents: 2
+  num_cards: 5
+exact_eval_interval: 100
+compare: true
+compare_episodes: 10
+compare_interval: 1
+project: bluffjax
+job_type: goofspiel_pqn_c2
+wandb: false
+save_checkpoints: true
+save_dir: /home/reddi/dmlr-work/tuning/runs/pqn_goofspiel_c2
+num_update_steps: 30517
+half_update_steps: 15258
+run_dir: /home/reddi/dmlr-work/tuning/runs/pqn_goofspiel_c2/goofspiel_pqn_c2_2026-12-12_07-29-51

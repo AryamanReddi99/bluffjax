@@ -1,34 +1,32 @@
 # Self-play magnetic mirror descent (MMD) for 5-Card Draw (five_card_draw_mmd.py).
-# The method's settings are leduc/config_mmd.yaml's, the same in every
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json), the same in every
 # game but for vf_clip (set per game) and the env.
-# The PPO settings of config_ppo.yaml without its entropy bonus, plus the MMD
-# knobs.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
-num_steps_per_env_per_update: 64
+num_steps_per_env_per_update: 32
 num_epochs: 4
-num_minibatches: 4
+num_minibatches: 2
 
-lr: 2.5e-4
+lr: 0.00025
 lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
-gamma: 0.99
+gamma: 0.9975
 gae_lambda: 0.95
-clip_eps: 0.2
+clip_eps: 0.1
 # 0.2 x 49.9 chips: the std of one player's return per hand under
 # uniformly random play (20,000 hands)
 vf_clip: 10.0
-vf_coef: 1.0
+vf_coef: 0.5
 max_grad_norm: 0.5
-fc_dim_size: 128
+fc_dim_size: 256
 
 # MMD (bluffjax/examples/mmd_common.py): PPO's loss with alpha_t KL(pi || magnet)
 # + beta_t KL(pi || pi_old) in place of the entropy bonus. Defaults: the
 # paper's deep RL setting (Sokota et al. 2023, Appendix J): uniform magnet,
 # alpha and beta 0.05 annealed as sqrt(T / t) to their values at the end.
-mmd_temp: 0.05  # alpha: coefficient of KL(pi_theta || magnet)
-mmd_prox_coef: 0.05  # beta = 1 / eta: coefficient of KL(pi_theta || pi_old)
+mmd_temp: 0.1  # alpha: coefficient of KL(pi_theta || magnet)
+mmd_prox_coef: 0.4  # beta = 1 / eta: coefficient of KL(pi_theta || pi_old)
 mmd_schedule: sqrt  # constant | sqrt (x sqrt(num_update_steps / (u + 1)) in update u)
 magnet: uniform  # uniform | moving
 magnet_lr: 0.05  # moving magnet: phi <- phi + magnet_lr (theta - phi) once per update

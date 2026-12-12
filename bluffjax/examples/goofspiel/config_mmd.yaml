@@ -1,28 +1,28 @@
-# Self-play MMD for Goofspiel (goofspiel_mmd.py). 1e8 env samples per seed
-# (1525 updates of 1024 envs x 64 steps), 5 seeds. The PPO settings are
-# config_ppo.yaml's (without its entropy bonus).
-num_timesteps: 1e8
+# Self-play MMD for Goofspiel (goofspiel_mmd.py). 1e9 env samples per seed.
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json).
+num_timesteps: 1000000000.0
 num_envs: 1024
-num_steps_per_env_per_update: 64
+num_steps_per_env_per_update: 32
 num_epochs: 4
-num_minibatches: 4
+num_minibatches: 2
 
-lr: 3.0e-4
-lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
-gamma: 0.99
+lr: 0.00025
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
+gamma: 0.9975
 gae_lambda: 0.95
-clip_eps: 0.2
+clip_eps: 0.1
 vf_clip: 4.0  # 0.2 x the std of a game's return under random play (reward units)
-vf_coef: 1.0
+vf_coef: 0.5
 max_grad_norm: 0.5
-fc_dim_size: 128
+fc_dim_size: 256
 
 # MMD (bluffjax/examples/mmd_common.py): PPO's loss with alpha_t KL(pi || magnet)
 # + beta_t KL(pi || pi_old) in place of the entropy bonus. Defaults: the
 # paper's deep RL setting (Sokota et al. 2023, Appendix J): uniform magnet,
 # alpha and beta 0.05 annealed as sqrt(T / t) to their values at the end.
-mmd_temp: 0.05  # alpha: coefficient of KL(pi_theta || magnet)
-mmd_prox_coef: 0.05  # beta = 1 / eta: coefficient of KL(pi_theta || pi_old)
+mmd_temp: 0.1  # alpha: coefficient of KL(pi_theta || magnet)
+mmd_prox_coef: 0.4  # beta = 1 / eta: coefficient of KL(pi_theta || pi_old)
 mmd_schedule: sqrt  # constant | sqrt (x sqrt(num_update_steps / (u + 1)) in update u)
 magnet: uniform  # uniform | moving
 magnet_lr: 0.05  # moving magnet: phi <- phi + magnet_lr (theta - phi) once per update
@@ -43,7 +43,7 @@ env_kwargs:
 # Exact evaluation (two players, num_cards <= 6): exploitability and exact
 # value against random of the policy every exact_eval_interval updates and
 # after the last one (0 turns it off)
-exact_eval_interval: 10
+exact_eval_interval: 100
 
 # Evaluation against uniformly random bids (*_vs_random), every
 # compare_interval updates and after the last one

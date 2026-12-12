@@ -1,6 +1,7 @@
-# Self-play PPO for Goofspiel (goofspiel_ppo.py). 1e8 env samples per seed
-# (1525 updates of 1024 envs x 64 steps), 5 seeds.
-num_timesteps: 1e8
+# Self-play PPO for Goofspiel (goofspiel_ppo.py). 1e9 env samples per seed.
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json).
+num_timesteps: 1000000000.0
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
@@ -11,17 +12,17 @@ num_minibatches: 4
 # are normalised). With ent_coef <= 0.1, or the bonus annealed, the policy
 # collapses to deterministic bids and exploitability returns to near uniform.
 # The Kuhn/Leduc self-play defaults were lr 2.5e-4 annealed to 0, ent_coef 0.
-lr: 3.0e-4
-lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
-gamma: 0.99
-gae_lambda: 0.95
-clip_eps: 0.2
+lr: 0.000125
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
+gamma: 0.96
+gae_lambda: 0.9875
+clip_eps: 0.1
 vf_clip: 4.0  # 0.2 x the std of a game's return under random play (reward units)
-ent_coef: 0.3
+ent_coef: 0.16
 ent_final_frac: 1.0  # entropy coefficient decays linearly to ent_coef * ent_final_frac (1.0: constant)
-vf_coef: 1.0
-max_grad_norm: 0.5
-fc_dim_size: 128
+vf_coef: 0.5
+max_grad_norm: 0.25
+fc_dim_size: 256
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
 # sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line; see
@@ -39,7 +40,7 @@ env_kwargs:
 # Exact evaluation (two players, num_cards <= 6): exploitability and exact
 # value against random of the policy every exact_eval_interval updates and
 # after the last one (0 turns it off)
-exact_eval_interval: 10
+exact_eval_interval: 100
 
 # Evaluation against uniformly random bids (*_vs_random), every
 # compare_interval updates and after the last one

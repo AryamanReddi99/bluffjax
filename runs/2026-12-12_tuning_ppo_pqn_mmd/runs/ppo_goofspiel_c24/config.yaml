@@ -1,0 +1,36 @@
+num_timesteps: 1000000000.0
+num_envs: 1024
+num_steps_per_env_per_update: 128
+num_epochs: 4
+num_minibatches: 4
+lr: 0.0005
+lr_final_frac: 0.0
+gamma: 0.98
+gae_lambda: 0.9875
+clip_eps: 0.4
+vf_clip: 4.0
+ent_coef: 0.32
+ent_final_frac: 1.0
+vf_coef: 1.0
+max_grad_norm: 2.0
+fc_dim_size: 128
+sweep: null
+max_vmap_instances: 24
+env_name: goofspiel
+seed: 1000
+num_seeds: 3
+env_kwargs:
+  num_agents: 2
+  num_cards: 5
+exact_eval_interval: 100
+compare: true
+compare_episodes: 10
+compare_interval: 1
+project: bluffjax
+job_type: goofspiel_ppo_c24
+wandb: false
+save_checkpoints: true
+save_dir: /home/reddi/dmlr-work/tuning/runs/ppo_goofspiel_c24
+num_update_steps: 7629
+half_update_steps: 3814
+run_dir: /home/reddi/dmlr-work/tuning/runs/ppo_goofspiel_c24/goofspiel_ppo_c24_2026-12-12_06-37-42
