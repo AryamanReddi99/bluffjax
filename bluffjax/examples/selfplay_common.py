@@ -23,11 +23,13 @@ for any game:
   and hp/seed. Swept hyperparameters are traced per instance, the others stay
   Python constants. At most max_vmap_instances run in one program (GPU
   memory); more run as consecutive chunks.
-- Evaluation, per game (Game): the exact evaluation of the policy every
+- Evaluation, per game (Game; one constructor per game, kuhn_game to
+  werewolf_game): the exact evaluation of the policy every
   exact_eval_interval updates and after the last one (0: never), when the
-  game has one (exploitability, value_vs_random, and for Kuhn Poker and
-  Leduc Hold'em the game/ metrics of the policy table); the evaluation
-  against uniformly random legal play (compare: compare_episodes games every
+  game has one (Kuhn Poker, Leduc Hold'em, small two-player Goofspiel:
+  exploitability, value_vs_random, and for Kuhn Poker and Leduc Hold'em the
+  game/ metrics of the policy table); the evaluation against uniformly
+  random legal play (compare: compare_episodes complete games every
   compare_interval updates and after the last one, *_vs_random); the
   step-based game metrics of every update's self-play rollout (game/, for
   the games of bluffjax.metrics.make_metrics). The evaluation uses its own
@@ -69,13 +71,17 @@ import wandb
 from bluffjax import make
 from bluffjax.environments.env import AECEnv, ParallelEnv
 from bluffjax.environments.leduc_holdem.leduc_holdem import MAX_ACTIONS_PER_ROUND
+from bluffjax.environments.werewolf.werewolf import WEREWOLF
 from bluffjax.examples.kuhn_leduc_eval import eval_key, vs_random_metrics
 from bluffjax.examples.parallel_nfsp_common import (
+    EvalResult,
     eval_metrics,
     evaluate_goofspiel,
+    evaluate_kemps,
     per_agent_gae,
     per_agent_q_lambda_targets,
     print_final_evals,
+    rotating_seats,
     sample_random_legal,
 )
 from bluffjax.examples.run_utils import (
@@ -85,9 +91,10 @@ from bluffjax.examples.run_utils import (
     make_run_dir,
     save_seed_params,
 )
-from bluffjax.metrics import GameMetrics, make_metrics, masked_totals, prefixed
+from bluffjax.metrics import GameMetrics, make_metrics, masked_totals, prefixed, rate
 from bluffjax.metrics import kuhn_poker as kuhn_metrics
 from bluffjax.metrics import leduc_holdem as leduc_metrics
+from bluffjax.metrics.kemps import step_order
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE
 from bluffjax.utils.game_utils import kuhn_exploitability as KE
 from bluffjax.utils.game_utils import leduc_exploitability as LE
@@ -123,11 +130,27 @@ class ExactEval(NamedTuple):
 
 
 class Game(NamedTuple):
+    """A game as a trainer sees it, built from the run's config by the game's
+    constructor (kuhn_game, ..., werewolf_game) from config["env_kwargs"]
+    (and, for the exact evaluation, config["exact_eval_interval"]).
+
+    env: the environment (make(env_id, **config["env_kwargs"])).
+    vs_random(policy, params, num_games, rng) -> {stat}_vs_random: num_games
+        complete games of the policy against uniformly random legal play
+        (eval_metrics' stats, and any of the game's own), jittable.
+    step_metrics: the game/ metrics of self-play rollouts
+        (bluffjax.metrics.make_metrics), or None.
+    exact: the exact evaluation, or None.
+    metrics_info(key, info) -> info, of one env: what step_metrics.step
+        needs besides env.step's info, from the key given to env.step (Kemps:
+        the step's player order); None if nothing.
+    """
+
     env: AECEnv | ParallelEnv
-    # vs_random(policy, params, num_games, rng) -> *_vs_random metrics
     vs_random: Callable[[Policy, Any, int, PRNGKeyArray], dict]
-    step_metrics: GameMetrics | None  # game/ metrics of the self-play rollouts
+    step_metrics: GameMetrics | None
     exact: ExactEval | None
+    metrics_info: Callable[[PRNGKeyArray, dict], dict] | None = None
 
 
 def kuhn_game(config: dict) -> Game:
@@ -217,6 +240,239 @@ def goofspiel_game(config: dict) -> Game:
         step_metrics=make_metrics("goofspiel", env),
         exact=exact,
     )
+
+
+def hul_game(config: dict) -> Game:
+    """Heads-up Limit Texas Hold'em: the learner in one seat against random
+    (one_seat_vs_random); the bluffjax/metrics/texas_limit_holdem.py metrics
+    of every rollout. Chips per hand (blinds 1/2)."""
+    return _step_metrics_game("texas_limit_holdem", config, one_seat_vs_random)
+
+
+def hunl_game(config: dict) -> Game:
+    """Heads-up No-Limit Texas Hold'em: the learner in one seat against
+    random (one_seat_vs_random); the bluffjax/metrics/texas_nolimit_holdem.py
+    metrics of every rollout. Chips per hand (blinds 1/2, stacks
+    init_chips). The observation holds two raw chip counts (up to
+    init_chips), fed to the networks unscaled."""
+    return _step_metrics_game("texas_nolimit_holdem", config, one_seat_vs_random)
+
+
+def five_card_draw_game(config: dict) -> Game:
+    """5-Card Draw: the learner in one seat against random in every other
+    (one_seat_vs_random); the bluffjax/metrics/five_card_draw.py metrics of
+    every rollout. Chips per hand (blinds 1/2, stacks init_chips). The
+    observation holds two raw chip counts (up to init_chips), fed to the
+    networks unscaled."""
+    return _step_metrics_game("five_card_draw", config, one_seat_vs_random)
+
+
+def seven_card_stud_game(config: dict) -> Game:
+    """7-Card Stud: the learner in one seat against random in every other
+    (one_seat_vs_random); the bluffjax/metrics/seven_card_stud.py metrics of
+    every rollout. Chips per hand (ante and bring-in 0.5, bets 1/2)."""
+    return _step_metrics_game("seven_card_stud", config, one_seat_vs_random)
+
+
+def bluff_game(config: dict) -> Game:
+    """Bluff: the learner in one seat against random in every other
+    (one_seat_vs_random: a win is emptying its hand first, +1, a loss
+    another player doing so, -1 / (num_agents - 1), a draw a game cut off
+    at the horizon, 0); the bluffjax/metrics/bluff.py metrics of every
+    rollout. Random play rarely finishes a game: set the horizon in
+    env_kwargs (the env default, 100, cuts off most games)."""
+    return _step_metrics_game("bluff", config, one_seat_vs_random)
+
+
+def kemps_game(config: dict) -> Game:
+    """Kemps (simultaneous moves): the learner plays both partners of one
+    team against random in the other team(s), the team rotating over the
+    games (parallel_nfsp_common.evaluate_kemps; the env pays both partners
+    their team's reward, and that is the learner's return); the
+    bluffjax/metrics/kemps.py metrics of every rollout, which need the
+    step's player order (metrics_info: metrics.kemps.step_order)."""
+    env = make("kemps", **config["env_kwargs"])
+
+    def vs_random(act, params, num_games, rng):
+        result = evaluate_kemps(env, act, params, _act_random, None, num_games, rng)
+        return eval_metrics("vs_random", result)
+
+    def metrics_info(key, info):
+        return {**info, "order": step_order(env, key)}
+
+    return Game(
+        env=env,
+        vs_random=vs_random,
+        step_metrics=make_metrics("kemps", env),
+        exact=None,
+        metrics_info=metrics_info,
+    )
+
+
+def werewolf_game(config: dict) -> Game:
+    """Werewolf: the learner plays every player of one team (the werewolves
+    or the village: villagers, doctor and seer) against random in the
+    other, the team alternating over the games (werewolf_vs_random; the env
+    pays every player its team's +10 / -10); the bluffjax/metrics/werewolf.py
+    metrics of every rollout."""
+    return _step_metrics_game("werewolf", config, werewolf_vs_random)
+
+
+def _step_metrics_game(env_id: str, config: dict, vs_random: Callable) -> Game:
+    """A turn-based game with step-based metrics and no exact evaluation;
+    vs_random(env) -> Game.vs_random."""
+    env = make(env_id, **config["env_kwargs"])
+    return Game(
+        env=env,
+        vs_random=vs_random(env),
+        step_metrics=make_metrics(env_id, env),
+        exact=None,
+    )
+
+
+# =============================================================================
+# Turn-based games against a baseline
+# =============================================================================
+
+
+class SeatGames(NamedTuple):
+    """Complete turn-based games, the learner in seats `seats`."""
+
+    returns: FloatArray  # (num_games, num_agents) total env reward of every seat
+    length: FloatArray  # (num_games,) env steps
+    seats: BoolArray  # (num_games, num_agents) the seats the learner played
+    states: Any  # each game's final state
+
+    def result(self) -> EvalResult:
+        """Per game, the learner's return (the mean over its seats, which a
+        team's env reward pays alike): a win if positive, a loss if
+        negative, a draw if 0 (e.g. a split pot, or a game cut off at the
+        horizon)."""
+        seats = self.seats.astype(jnp.float32)
+        ret = (self.returns * seats).sum(-1) / seats.sum(-1)
+        return EvalResult(
+            win=(ret > 0).astype(jnp.float32),
+            loss=(ret < 0).astype(jnp.float32),
+            draw=(ret == 0).astype(jnp.float32),
+            ret=ret,
+            length=self.length,
+        )
+
+
+def play_seat_games(
+    env: AECEnv,
+    learner: Policy,
+    learner_params: Any,
+    baseline: Policy,
+    baseline_params: Any,
+    sides: Callable[[PRNGKeyArray, Any], BoolArray],
+    num_games: int,
+    rng: PRNGKeyArray,
+) -> SeatGames:
+    """Plays num_games games of a turn-based game in parallel: in game g the
+    learner decides for the seats sides(rng, reset states)[g] ((num_games,
+    num_agents) bool) and the baseline for the others. Every game is played
+    with env.step_env (no auto-reset) until it is done: over, or cut off at
+    the env horizon."""
+    rng_sides, rng_reset, rng_play = jax.random.split(rng, 3)
+    states, obs = jax.vmap(env.reset)(jax.random.split(rng_reset, num_games))
+    seats = sides(rng_sides, states)
+    step = jax.vmap(env.step_env)
+
+    def where_games(games, new, old):
+        return jnp.where(games.reshape((-1,) + (1,) * (new.ndim - 1)), new, old)
+
+    def cond(carry):
+        return ~carry[2].all()
+
+    def body(carry):
+        states, obs, finished, returns, length, rng = carry
+        rng, rng_learner, rng_baseline, rng_step = jax.random.split(rng, 4)
+        mask = jax.vmap(env.get_avail_actions)(states)
+        learner_acts = _pick(seats, states.current_player_idx)
+        action = jnp.where(
+            learner_acts,
+            learner(learner_params, obs, mask, rng_learner),
+            baseline(baseline_params, obs, mask, rng_baseline),
+        )
+        next_states, next_obs, reward, _, done, _ = step(
+            jax.random.split(rng_step, num_games), states, action
+        )
+        live = ~finished
+        returns = returns + jnp.where(live[:, None], reward, 0.0)
+        length = length + live
+        states = jax.tree_util.tree_map(
+            lambda new, old: where_games(live, new, old), next_states, states
+        )
+        obs = where_games(live, next_obs, obs)
+        return states, obs, finished | done, returns, length, rng
+
+    init = (
+        states,
+        obs,
+        jnp.zeros((num_games,), dtype=bool),
+        jnp.zeros(seats.shape, dtype=jnp.float32),
+        jnp.zeros((num_games,), dtype=jnp.float32),
+        rng_play,
+    )
+    states, _, _, returns, length, _ = lax.while_loop(cond, body, init)
+    return SeatGames(returns=returns, length=length, seats=seats, states=states)
+
+
+def one_seat_vs_random(env: AECEnv):
+    """Game.vs_random: the learner in one seat, rotating over the games from a
+    random seat (parallel_nfsp_common.rotating_seats; the env draws the
+    first player of every game at random), random legal play in the others;
+    eval_metrics of SeatGames.result."""
+
+    def sides(rng, states):
+        return rotating_seats(rng, states.current_player_idx.shape[0], env.num_agents)
+
+    def vs_random(act, params, num_games, rng):
+        games = play_seat_games(
+            env, act, params, _act_random, None, sides, num_games, rng
+        )
+        return eval_metrics("vs_random", games.result())
+
+    return vs_random
+
+
+def werewolf_vs_random(env: AECEnv):
+    """Game.vs_random of Werewolf: the learner plays every werewolf in game g
+    if (offset + g) % 2 == 0 (random offset) and every village member
+    otherwise, random legal play every other player; eval_metrics of
+    SeatGames.result (every game has a winner: no draws), and the win rates
+    by the learner's team, werewolf_win_rate_vs_random and
+    human_win_rate_vs_random (NaN without a game on that team; the NFSP
+    scripts' win_rate_as_werewolf_vs_random and win_rate_as_human_vs_random,
+    renamed so that only eval_metrics' stats start with win_rate_), with
+    learner_werewolf_frac_vs_random, the share of games it played the
+    werewolves."""
+
+    def sides(rng, states):
+        num_games = states.roles.shape[0]
+        offset = jax.random.randint(rng, (), 0, 2)
+        werewolves = (offset + jnp.arange(num_games)) % 2 == 0
+        return (states.roles == WEREWOLF) == werewolves[:, None]
+
+    def vs_random(act, params, num_games, rng):
+        games = play_seat_games(
+            env, act, params, _act_random, None, sides, num_games, rng
+        )
+        result = games.result()
+        werewolf = (games.seats & (games.states.roles == WEREWOLF)).any(-1)
+        werewolf = werewolf.astype(jnp.float32)
+        human = 1.0 - werewolf
+        return {
+            **eval_metrics("vs_random", result),
+            "werewolf_win_rate_vs_random": rate(
+                (result.win * werewolf).sum(), werewolf.sum()
+            ),
+            "human_win_rate_vs_random": rate((result.win * human).sum(), human.sum()),
+            "learner_werewolf_frac_vs_random": werewolf.mean(),
+        }
+
+    return vs_random
 
 
 def _act_random(params, obs, mask, rng):
@@ -804,8 +1060,9 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
             action, aux, probs = algo.act(
                 rs.train_state.params, rs.obs, action_mask, act_keys, rs.update_step, h
             )
+            step_keys = jax.random.split(rng_step, num_envs)
             next_state, next_obs, reward, absorbing, done, info = jax.vmap(env.step)(
-                jax.random.split(rng_step, num_envs), rs.state, action
+                step_keys, rs.state, action
             )
             truncated = done[:, None] & ~absorbing
             if gm is None:
@@ -815,6 +1072,8 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                     probs = jnp.broadcast_to(
                         probs[:, None], (num_envs, env.num_agents, probs.shape[-1])
                     )
+                if game.metrics_info is not None:
+                    info = jax.vmap(game.metrics_info)(step_keys, info)
                 metric_carry, game_counts = jax.vmap(gm.step)(
                     rs.metric_carry, rs.state, action, next_state, reward, done, info,
                     probs,

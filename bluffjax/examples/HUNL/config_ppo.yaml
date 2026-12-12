@@ -1,0 +1,63 @@
+# Self-play PPO for Heads-up No-Limit Texas Hold'em (hunl_ppo.py).
+# The method's settings are leduc/config_ppo.yaml's, the same in every
+# game but for vf_clip (set per game) and the env.
+# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
+# the half/ checkpoint is after 762 updates (~5e7 samples)
+num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+num_envs: 1024
+num_steps_per_env_per_update: 64
+num_epochs: 4
+num_minibatches: 4
+
+lr: 2.5e-4
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
+gamma: 0.99
+gae_lambda: 0.95
+clip_eps: 0.2
+# 0.2 x 49.5 chips: the std of one player's return per hand under
+# uniformly random play (20,000 hands, stacks of 100)
+vf_clip: 9.9
+ent_coef: 0.01
+ent_final_frac: 1.0  # entropy coefficient decays linearly to ent_coef * ent_final_frac (1.0: constant)
+vf_coef: 1.0
+max_grad_norm: 0.5
+fc_dim_size: 128
+
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [1e-4, 3e-4], ent_coef: [0.0, 0.01]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+
+# Evaluation against random (*_vs_random metrics): the policy plays
+# compare_episodes complete hands against uniformly random legal play in every
+# other seat, its seat rotating over the hands from a random seat (the env
+# draws the first player at random), every compare_interval updates and after
+# the last one (selfplay_common.one_seat_vs_random)
+compare: true  # false: no evaluation against random
+compare_episodes: 10  # complete hands against random
+compare_interval: 1  # updates between evaluations (and after the last)
+
+env_name: hunl
+seed: 0
+num_seeds: 5
+env_kwargs:
+  num_agents: 2
+
+# wandb
+project: bluffjax
+job_type: hunl_ppo
+wandb: false
+
+# run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml, results.jsonl
+# and the actor-critic after half and all of the updates (half/, full/; see
+# bluffjax/examples/selfplay_common.py)
+save_checkpoints: true
+save_dir: ${repo_root:}/checkpoints/HUNL
+
+# Hydra configs and logs go to outputs/ at the repo root
+hydra:
+  run:
+    dir: ${repo_root:}/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ${repo_root:}/outputs/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}

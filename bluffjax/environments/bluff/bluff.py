@@ -491,5 +491,10 @@ class Bluff(AECEnv):
     def observation_space(self) -> Discrete:
         return Discrete(self.obs_dim)
 
+    @property
+    def num_actions(self) -> int:
+        """The size of the action space, under the name the other envs use."""
+        return self.action_dim
+
     def action_space(self) -> Discrete:
         return Discrete(self.action_dim)

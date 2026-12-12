@@ -129,6 +129,7 @@ class SevenCardStud(AECEnv):
         self.raise_amount_big = self.big_bet
         self.allowed_raise_num = 4
         self.num_betting_rounds = self.num_streets
+        self.num_actions = 4  # call, raise (bet or complete), fold, check
         # own face-down cards, face-up cards (n seats x 5 streets), opponents
         # folded, raise history, position after the bring-in
         self.obs_dim = (
@@ -426,4 +427,4 @@ class SevenCardStud(AECEnv):
         return Discrete(self.obs_dim)
 
     def action_space(self) -> Discrete:
-        return Discrete(4)
+        return Discrete(self.num_actions)
