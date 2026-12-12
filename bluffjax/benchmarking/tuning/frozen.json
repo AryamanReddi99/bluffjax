@@ -91,5 +91,27 @@
    "max_grad_norm": 0.5,
    "fc_dim_size": 64
   }
+ },
+ "pqn_nfsp": {
+  "config_index": 14,
+  "score": 0.05575853281757512,
+  "settings": {
+   "num_timesteps": 1000000000.0,
+   "num_envs": 1024,
+   "exact_eval_interval": 100,
+   "lr": 0.00025,
+   "num_epochs": 8,
+   "num_minibatches": 16,
+   "num_steps_per_env_per_update": 128,
+   "q_lambda": 0.30000000000000004,
+   "start_e": 0.03,
+   "exploration_fraction": 1.0,
+   "max_grad_norm": 10.0,
+   "fc_dim_size": 128,
+   "anticipatory_eta": 0.05,
+   "sl_lr": 7.5e-05,
+   "sl_num_steps_per_update": 1024,
+   "sl_reservoir_capacity": 4000000
+  }
  }
 }

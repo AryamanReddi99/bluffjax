@@ -1,21 +1,23 @@
 # PQN-NFSP for Leduc Hold'em (leduc_pqn_nfsp.py).
-# The method's settings are the same in every game; only the env differs.
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json), the same in every game; only the
+# env differs.
 # 1e9 env samples per seed; the half/ checkpoint is after half the updates.
 num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
-num_steps_per_env_per_update: 64
-num_epochs: 4
-num_minibatches: 32
+num_steps_per_env_per_update: 128
+num_epochs: 8
+num_minibatches: 16
 
 # Best response (PQN), trained on every decision (the trace cut at the
 # average policy's)
-lr: 2.5e-4
+lr: 0.00025
 lr_final_frac: 0.1  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
 optimizer: radam  # adam or radam
-start_e: 0.06  # the NFSP paper's epsilon
+start_e: 0.03  # (the NFSP paper: 0.06)
 end_e: 0.0
 exploration_fraction: 1.0  # epsilon decays linearly over this share of the run
-q_lambda: 0.65
+q_lambda: 0.30000000000000004
 max_grad_norm: 10.0
 gamma: 1.0  # undiscounted, as in the NFSP paper
 fc_dim_size: 128  # both networks
@@ -25,11 +27,11 @@ fc_dim_size: 128  # both networks
 # with probability anticipatory_eta, else the average policy; learner_seat:
 # one player per game, drawn uniformly, follows the BR
 br_mode_scheme: anticipatory
-anticipatory_eta: 0.1
-sl_reservoir_capacity: 2000000  # Algorithm R sample of all BR decisions
+anticipatory_eta: 0.05
+sl_reservoir_capacity: 4000000  # Algorithm R sample of all BR decisions
 sl_batch_size: 256
-sl_num_steps_per_update: 512  # 2 SL samples per env step, as in NFSP/OpenSpiel
-sl_lr: 3.0e-4
+sl_num_steps_per_update: 1024  # 2 SL samples per env step, as in NFSP/OpenSpiel
+sl_lr: 7.5e-05
 sl_lr_final_frac: 1.0  # linear decay to sl_lr * sl_lr_final_frac over all SL steps
 sl_max_grad_norm: 10.0
 # reservoir target of a BR decision: sampled (the action played), greedy (the
