@@ -28,7 +28,7 @@ SAMPLE_SEED = 20261211
 # Training scripts derive their seeds as jax.random.split(PRNGKey(seed), num_seeds).
 TUNING_SEED, TUNING_NUM_SEEDS = 1000, 3
 # Fixed per method, so adding a method later leaves the others' samples unchanged.
-METHOD_INDEX = {"ppo": 0, "pqn": 1, "mmd": 2}
+METHOD_INDEX = {"ppo": 0, "pqn": 1, "mmd": 2, "ppo_nfsp": 3, "pqn_nfsp": 4}
 NUM_TIMESTEPS = 1e9
 
 
@@ -67,6 +67,11 @@ BASE: dict[str, dict] = {
     "ppo": {**COMMON_BASE, "ent_final_frac": 1.0},
     "mmd": {**COMMON_BASE, "mmd_schedule": "sqrt", "magnet": "uniform"},
     "pqn": {**COMMON_BASE, "optimizer": "adam", "start_e": 1.0},
+    # NFSP keeps its Leduc-tuned schedules (lr_final_frac, sl_lr_final_frac,
+    # optimizer) and gamma 1.0 (undiscounted, as in the NFSP paper), so neither
+    # COMMON_BASE's lr_final_frac nor a discount is applied.
+    "ppo_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
+    "pqn_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
 }
 
 COMMON_PG = {
@@ -103,6 +108,41 @@ SPACES: dict[str, dict[str, Param]] = {
         "end_e": Param(0.005, "scale", (-2, -1, 0, 1, 2)),
         "max_grad_norm": Param(0.5, "scale", (-1, 0, 1, 2, 3, 4)),
         "fc_dim_size": Param(128, "int_scale", (-1, 0, 1)),
+    },
+    # NFSP: the best response's hyperparameters around the Leduc defaults, and
+    # the NFSP ones (mixing, reservoir, SL) shared by both variants.
+    "ppo_nfsp": {
+        "lr": Param(1e-3, "scale", (-2, -1, 0, 1, 2)),
+        "num_epochs": Param(8, "int_scale", (-1, 0, 1)),
+        "num_minibatches": Param(4, "int_scale", (-1, 0, 1, 2)),
+        "num_steps_per_env_per_update": Param(64, "int_scale", (-1, 0, 1)),
+        "gae_lambda": Param(0.95, "one_minus", (-2, -1, 0, 1, 2)),
+        "clip_eps": Param(0.2, "scale", (-1, 0, 1)),
+        "vf_coef": Param(1.0, "scale", (-1, 0, 1)),
+        "max_grad_norm": Param(0.5, "scale", (-1, 0, 1, 2)),
+        "target_kl": Param(0.015, "scale", (-1, 0, 1, 2)),
+        "ent_coef": Param(0.1, "scale", (-3, -2, -1, 0, 1)),
+        "fc_dim_size": Param(128, "int_scale", (-1, 0, 1)),
+        "anticipatory_eta": Param(0.1, "scale", (-2, -1, 0, 1, 2)),
+        "sl_lr": Param(3e-4, "scale", (-2, -1, 0, 1, 2)),
+        "sl_num_steps_per_update": Param(512, "int_scale", (-1, 0, 1)),
+        "sl_reservoir_capacity": Param(1_000_000, "int_scale", (-1, 0, 1)),
+        "sl_target_temperature": Param(0.1, "scale", (-2, -1, 0, 1, 2, 3)),
+    },
+    "pqn_nfsp": {
+        "lr": Param(2.5e-4, "scale", (-2, -1, 0, 1, 2)),
+        "num_epochs": Param(4, "int_scale", (-1, 0, 1)),
+        "num_minibatches": Param(32, "int_scale", (-2, -1, 0, 1)),
+        "num_steps_per_env_per_update": Param(64, "int_scale", (-1, 0, 1)),
+        "q_lambda": Param(0.65, "one_minus", (-2, -1, 0, 1)),
+        "start_e": Param(0.06, "scale", (-2, -1, 0, 1, 2)),
+        "exploration_fraction": Param(1.0, "scale", (-3, -2, -1, 0)),
+        "max_grad_norm": Param(10.0, "scale", (-2, -1, 0, 1)),
+        "fc_dim_size": Param(128, "int_scale", (-1, 0, 1)),
+        "anticipatory_eta": Param(0.1, "scale", (-2, -1, 0, 1, 2)),
+        "sl_lr": Param(3e-4, "scale", (-2, -1, 0, 1, 2)),
+        "sl_num_steps_per_update": Param(512, "int_scale", (-1, 0, 1)),
+        "sl_reservoir_capacity": Param(2_000_000, "int_scale", (-1, 0, 1)),
     },
 }
 
