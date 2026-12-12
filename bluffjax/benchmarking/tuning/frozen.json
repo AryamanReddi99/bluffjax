@@ -45,6 +45,31 @@
    "ent_coef": 0.16
   }
  },
+ "ppo_nfsp": {
+  "config_index": 8,
+  "score": 0.05715532542263796,
+  "settings": {
+   "num_timesteps": 1000000000.0,
+   "num_envs": 1024,
+   "exact_eval_interval": 100,
+   "lr": 0.004,
+   "num_epochs": 8,
+   "num_minibatches": 2,
+   "num_steps_per_env_per_update": 64,
+   "gae_lambda": 0.7999999999999998,
+   "clip_eps": 0.1,
+   "vf_coef": 0.5,
+   "max_grad_norm": 1.0,
+   "target_kl": 0.015,
+   "ent_coef": 0.1,
+   "fc_dim_size": 128,
+   "anticipatory_eta": 0.1,
+   "sl_lr": 0.0006,
+   "sl_num_steps_per_update": 1024,
+   "sl_reservoir_capacity": 2000000,
+   "sl_target_temperature": 0.4
+  }
+ },
  "pqn": {
   "config_index": 29,
   "score": 0.9777408506708906,

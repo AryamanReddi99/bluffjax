@@ -1,20 +1,20 @@
 # PPO-NFSP for Bluff (bluff_ppo_nfsp.py).
-# The method's settings are the same in every game but for vf_clip (set
-# per game, as in config_ppo.yaml); only the env differs.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json) but for vf_clip, set per game as
+# in config_ppo.yaml; only the env differs.
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 8
-num_minibatches: 4
+num_minibatches: 2
 
 # Best response (PPO), trained on the decisions taken while following it
-lr: 1.0e-3
+lr: 0.004
 lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
 gamma: 1.0  # undiscounted, as in the NFSP paper
-gae_lambda: 0.95
-clip_eps: 0.2
+gae_lambda: 0.7999999999999998
+clip_eps: 0.1
 # 0.2 x 0.707: the std of one player's return per game under uniformly
 # random play, over the 6,356 of 20,000 games that ended (+1 or -1/2). The
 # other 68% are cut off at the horizon, paying 0 with no known outcome (left
@@ -25,8 +25,8 @@ ent_coef: 0.1
 # linear to ent_coef * ent_final_frac at the last update (1.0: constant)
 ent_final_frac: 1.0
 ent_decay_start: 0.5
-vf_coef: 1.0
-max_grad_norm: 0.5
+vf_coef: 0.5
+max_grad_norm: 1.0
 target_kl: 0.015  # an update's epochs stop after the first whose mean KL exceeds this (.inf, on the command line inf: never)
 fc_dim_size: 128  # both networks
 
@@ -36,17 +36,17 @@ fc_dim_size: 128  # both networks
 # one player per game, drawn uniformly, follows the BR
 br_mode_scheme: anticipatory
 anticipatory_eta: 0.1
-sl_reservoir_capacity: 1000000  # Algorithm R sample of all BR decisions
+sl_reservoir_capacity: 2000000  # Algorithm R sample of all BR decisions
 sl_batch_size: 256
-sl_num_steps_per_update: 512  # 2 SL samples per env step, as in NFSP/OpenSpiel
-sl_lr: 3.0e-4
+sl_num_steps_per_update: 1024  # 4 SL samples per env step (OpenSpiel NFSP: 2)
+sl_lr: 0.0006
 sl_lr_final_frac: 0.0  # linear decay to sl_lr * sl_lr_final_frac over all SL steps
 sl_max_grad_norm: 0.5
 # reservoir target of a BR decision: sampled (the action played), greedy (the
 # argmax of the BR's logits) or sharpened (a sample of softmax(BR logits /
 # sl_target_temperature)); the BR always plays the sampled action
 sl_target: sharpened
-sl_target_temperature: 0.1
+sl_target_temperature: 0.4
 
 # Grid of scalar hyperparameters trained together (vmapped), e.g.
 # sweep="{lr: [3e-4, 1e-3], anticipatory_eta: [0.1, 0.2]}" on the command line (see

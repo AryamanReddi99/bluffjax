@@ -1,8 +1,7 @@
 # PQN-NFSP for Leduc Hold'em (leduc_pqn_nfsp.py).
 # The method's settings are the same in every game; only the env differs.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
@@ -51,7 +50,7 @@ sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1
 # against random (the exact expected return per hand against uniformly random
 # play, averaged over both seats) and the game metrics (game/;
 # bluffjax/metrics/leduc_holdem.py)
-exact_eval_interval: 10  # updates between exact evaluations (and after the last; 0: none)
+exact_eval_interval: 100  # updates between exact evaluations (and after the last; 0: none)
 # log_br_gap: at every exact evaluation also log the exact quality of the BR
 # against the average policy and the per-hand NFSP mixture (br_value_vs_*,
 # learned_value_vs_*, br_gap_vs_*; bluffjax/utils/game_utils/leduc_br_gap.py)

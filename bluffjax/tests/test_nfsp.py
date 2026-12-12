@@ -257,7 +257,7 @@ def test_configs_share_the_method(game, method):
     assert mine.get("exact_eval_interval") == selfplay.get("exact_eval_interval")
     assert ("log_br_gap" in mine) == (game == "leduc")
     assert mine["job_type"] == selfplay["job_type"] + "_nfsp"
-    assert mine["wandb"] is False and mine["num_timesteps"] == 1e8
+    assert mine["wandb"] is False and mine["num_timesteps"] == 1e9
     assert mine["br_mode_scheme"] == "anticipatory"
 
 

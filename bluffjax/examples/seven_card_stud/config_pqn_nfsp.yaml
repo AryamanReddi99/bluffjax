@@ -1,8 +1,7 @@
 # PQN-NFSP for 7-Card Stud (seven_card_stud_pqn_nfsp.py).
 # The method's settings are the same in every game; only the env differs.
-# 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
-# the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
+# 1e9 env samples per seed; the half/ checkpoint is after half the updates.
+num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
