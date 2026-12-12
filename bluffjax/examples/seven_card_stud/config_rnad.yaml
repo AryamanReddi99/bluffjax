@@ -1,0 +1,60 @@
+# R-NaD (bluffjax/examples/rnad_common.py, seven_card_stud_rnad.py) with OpenSpiel's
+# RNaDConfig defaults (open_spiel/python/algorithms/rnad/rnad.py), as in
+# leduc/config_rnad.yaml; env settings as in config_ppo.yaml. OpenSpiel plays
+# batch_size = 256 fresh episodes per learner step; here num_envs x
+# num_steps_per_env_per_update transitions per learner step, in episodes that
+# run across steps.
+# A self-play hand lasts 12.1 steps on average (measured at 1e7 env steps; 256
+# hands: ~3100 transitions), so 768 envs x 4 steps = 3072 transitions per
+# learner step; 325000 learner steps = 1e9 env steps.
+num_update_steps: 325000  # learner steps; the half/ checkpoint after 162500
+num_envs: 768
+num_steps_per_env_per_update: 4
+
+policy_network_layers: [256, 256]
+learning_rate: 5e-5
+adam_b1: 0.0
+adam_b2: 0.999
+adam_eps: 1e-7  # OpenSpiel's 10e-8
+clip_gradient: 10000  # elementwise, on the update
+target_network_avg: 0.001  # Polyak rate of params_target
+# Regularisation iterations: entropy_schedule_size[k] learner steps, repeated
+# entropy_schedule_repeats[k] times (the last size forever)
+entropy_schedule_size: [20000]
+entropy_schedule_repeats: [1]
+eta_reward_transform: 0.2
+nerd_beta: 2.0
+nerd_clip: 10000
+c_vtrace: 1.0
+
+# Logging and evaluation every eval_interval learner steps (num_update_steps
+# must be a multiple): the training statistics, compare_episodes complete games
+# of the output policy (softmax of params_target) against uniformly random
+# legal play (*_vs_random, see the script) and the game metrics of the
+# interval's rollouts (game/)
+eval_interval: 2500
+compare_episodes: 1000
+
+env_name: seven_card_stud
+seed: 0
+num_seeds: 3
+env_kwargs:
+  num_agents: 2
+  horizon: 100000
+
+# wandb
+project: bluffjax
+job_type: seven_card_stud_rnad
+wandb: false
+
+# run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml, results.jsonl
+# and params_target after half and all of the learner steps (half/, full/)
+save_checkpoints: true
+save_dir: ${repo_root:}/checkpoints/seven_card_stud
+
+# Hydra configs and logs go to outputs/ at the repo root
+hydra:
+  run:
+    dir: ${repo_root:}/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ${repo_root:}/outputs/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}

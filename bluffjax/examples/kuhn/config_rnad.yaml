@@ -22,10 +22,16 @@ nerd_beta: 2.0
 nerd_clip: 10000
 c_vtrace: 1.0
 
-# Exact evaluation every eval_interval learner steps (num_update_steps must be
-# a multiple): exploitability of the output policy and of params, and the
-# output policy's value against random and game metrics
+# Logging and evaluation every eval_interval learner steps (num_update_steps
+# must be a multiple): the training statistics, compare_episodes complete hands
+# of the output policy (softmax of params_target) against uniformly random
+# legal play (*_vs_random), and, every exact_eval_interval learner steps (a
+# multiple of eval_interval; 0: never) and after the last one, the exact
+# evaluation: exploitability of the output policy and of params, the output
+# policy's value against random and the game metrics
 eval_interval: 500
+exact_eval_interval: 500
+compare_episodes: 1000
 
 env_name: kuhn_poker
 seed: 0

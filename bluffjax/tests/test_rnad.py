@@ -21,8 +21,11 @@ Without OpenSpiel:
 - complete_episode_mask marks every step of an env's stream exactly once over
   consecutive windows, in the window in which its episode ends, and each
   window holds all steps of the episodes it marks;
-- a short Kuhn run logs at every eval_interval learner steps with the env
-  step count num_envs x num_steps_per_env_per_update per learner step.
+- a short Kuhn run logs the training statistics, the evaluation against
+  random and the policy tables of the exact evaluation at every
+  eval_interval learner steps.
+The other games, more players, teams, simultaneous moves and truncation:
+test_rnad_games.py.
 """
 
 import jax
@@ -32,6 +35,7 @@ import pytest
 
 from bluffjax.examples import rnad_common as rc
 from bluffjax.examples.kuhn.kuhn_rnad import KUHN
+from bluffjax.examples.selfplay_common import kuhn_game
 
 ATOL = 1e-5
 RTOL = 1e-5
@@ -231,14 +235,18 @@ def reference_v_trace(osr, data, player, eta, c, lambda_=1.0, rho=np.inf):
 
 
 def our_v_trace(data, done, player, eta, c, lambda_=1.0, rho=np.inf):
+    # OpenSpiel's _player_others: +1 at the player's steps, -1 at the others'
+    player_others = np.where(data["player"] == player, 1.0, -1.0) * data["valid"]
     v_target, q = rc.v_trace(
         jnp.asarray(data["v"]),
         jnp.asarray(data["valid"]),
         jnp.asarray(done),
+        jnp.zeros_like(jnp.asarray(done)),
         jnp.asarray(data["player"]),
         jnp.asarray(data["mu"]),
         jnp.asarray(data["pi"]),
         jnp.asarray(data["log_reg"]),
+        jnp.asarray(player_others.astype(np.float32)),
         jnp.asarray(data["actions_oh"]),
         jnp.asarray(data["reward"][..., player]),
         player,
@@ -327,6 +335,14 @@ def timestep(osr, data):
 
 
 def our_batch(data, done) -> rc.Batch:
+    """Every player a team of its own (OpenSpiel's +1 / -1 regularisation
+    weights), no truncation."""
+    num_players = data["reward"].shape[-1]
+    reg_weight = jax.vmap(
+        jax.vmap(lambda acting: rc.regularisation_weights(
+            jnp.arange(num_players), acting, num_players
+        ))
+    )(jnp.asarray(data["player"]))
     return rc.Batch(
         obs=jnp.asarray(data["obs"]),
         legal=jnp.asarray(data["legal"]),
@@ -335,6 +351,8 @@ def our_batch(data, done) -> rc.Batch:
         policy=jnp.asarray(data["mu"]),
         reward=jnp.asarray(data["reward"]),
         done=jnp.asarray(done),
+        truncated=jnp.zeros(data["reward"].shape, dtype=bool),
+        reg_weight=reg_weight,
         valid=jnp.asarray(data["valid"]),
     )
 
@@ -529,24 +547,32 @@ def test_short_kuhn_run():
         nerd_clip=10_000,
         c_vtrace=1.0,
         eval_interval=3,
+        exact_eval_interval=3,
+        compare_episodes=8,
         env_kwargs={},
     )
     calls = []
 
-    def log_fn(seed, learner_steps, stats, target_table, online_table):
+    def log_fn(seed, learner_steps, metrics, exact_tables):
         calls.append(
-            (int(seed), int(learner_steps), {k: float(v) for k, v in stats.items()})
+            (int(seed), int(learner_steps), {k: float(v) for k, v in metrics.items()})
         )
-        assert np.asarray(target_table).shape == (12, 2)
-        np.testing.assert_allclose(np.asarray(online_table).sum(-1), 1.0, rtol=1e-5)
+        assert np.asarray(exact_tables["target"]).shape == (12, 2)
+        np.testing.assert_allclose(
+            np.asarray(exact_tables["online"]).sum(-1), 1.0, rtol=1e-5
+        )
 
-    final = jax.jit(rc.make_train(config, KUHN, log_fn))(jax.random.PRNGKey(0), 0)
+    game = kuhn_game(config)
+    train = jax.jit(rc.make_train(config, KUHN, game, log_fn))
+    final = train(jax.random.PRNGKey(0), 0, game.exact.tables)
     jax.effects_barrier()
     assert [c[1] for c in calls] == [3, 6]
     for _, _, stats in calls:
         assert np.isfinite(stats["loss"])
         assert 1.0 <= stats["ep_length_avg"] <= 3.0
         assert stats["trained_steps"] > 0
+        assert stats["exact_due"] == 1.0
+        assert 0.0 <= stats["win_rate_vs_random"] <= 1.0
     assert calls[0][2]["reg_update"] == 0 and calls[1][2]["reg_update"] == 1  # step 3
     assert int(final.learner.learner_step) == 6
-    assert final.context.done.shape == (KUHN.max_episode_length - 1, 8)
+    assert final.context.done.shape == (KUHN.max_episode_length(game.env) - 1, 8)
