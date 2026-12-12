@@ -1,17 +1,17 @@
-"""Checks for the Kuhn self-play PPO / PQN (bluffjax/examples/selfplay_common.py)
-and the PPO-NFSP and PQN-NFSP training scripts.
+"""Checks for the Kuhn self-play training targets
+(bluffjax/examples/selfplay_common.py), the Kuhn NFSP scripts' exact
+evaluation and the network-to-policy helpers of kuhn_exploitability.
 
 - per_player_gae and per_player_q_lambda_targets match a brute-force reference
   that lists every player's decisions hand by hand, on a scripted Kuhn
   trajectory, on random Kuhn rollouts with extra non-terminal rewards and on
   random turn sequences in which the same player can act several times in a
   row.
-- reservoir_append writes exactly what Algorithm R writes when it processes
-  the samples one at a time with the same random draws.
-- In a short NFSP training run each player keeps its BR / average-policy draw
-  for the whole hand (also across updates), every BR decision goes to the
-  reservoir, PPO trains on BR decisions and PQN on all of them; the exact
-  and the sampled evaluations are logged at their intervals.
+- A short run of kuhn_ppo_nfsp's and kuhn_pqn_nfsp's configs logs the exact
+  evaluation of the average policy (exploitability, value_vs_random, game/
+  policy metrics) and the BR's br_exploitability at exactly the exact-eval
+  updates, and the evaluation against random of both policies (complete
+  hands, compare_episodes of them) at the compare updates.
 - The network-to-policy helpers of kuhn_exploitability: rows follow the env's
   observations for both start players, the Q-network policy is greedy, and the
   exploitability of known policies is unchanged.
@@ -24,12 +24,21 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import os
+
+from omegaconf import OmegaConf
+
 from bluffjax import make
 from bluffjax.examples import selfplay_common
-from bluffjax.examples.kuhn import kuhn_ppo_nfsp, kuhn_pqn_nfsp
-from bluffjax.examples.run_utils import ResultsLog
-from bluffjax.networks.mlp import ActorCriticDiscreteMLP, QNetworkDiscreteMLP
+from bluffjax.examples.nfsp_common import PPONFSP, PQNNFSP
+from bluffjax.examples.run_utils import read_results
+from bluffjax.networks.mlp import (
+    ActorCriticDiscreteMLP,
+    ActorDiscreteMLP,
+    QNetworkDiscreteMLP,
+)
 from bluffjax.utils.game_utils import kuhn_exploitability as ke
+from bluffjax.utils.paths import register_resolvers
 
 
 
@@ -43,18 +52,8 @@ def _no_cutoff(fn, rewards_arg: int):
     return wrapped
 
 
-GAE_FNS = {
-    "selfplay": _no_cutoff(selfplay_common.per_player_gae, 1),
-    "kuhn_ppo_nfsp": kuhn_ppo_nfsp.per_player_gae,
-}
-Q_FNS = {
-    "selfplay": _no_cutoff(selfplay_common.per_player_q_lambda_targets, 1),
-    "kuhn_pqn_nfsp": kuhn_pqn_nfsp.per_player_q_lambda_targets,
-}
-RESERVOIR_FNS = {
-    "kuhn_ppo_nfsp": kuhn_ppo_nfsp.reservoir_append,
-    "kuhn_pqn_nfsp": kuhn_pqn_nfsp.reservoir_append,
-}
+GAE_FNS = {"selfplay": _no_cutoff(selfplay_common.per_player_gae, 1)}
+Q_FNS = {"selfplay": _no_cutoff(selfplay_common.per_player_q_lambda_targets, 1)}
 PASS, BET = 0, 1
 
 
@@ -319,214 +318,56 @@ def test_targets_random_turns(seed: int) -> None:
     )
 
 
-# ------------------------------------------------------------------ reservoir
-def _algorithm_r(buf, seen, items, valid, j):
-    """Sequential Algorithm R; j[i] is the draw from U{0..k} for item i."""
-    buf = buf.copy()
-    capacity = len(buf)
-    for i in range(len(items)):
-        if not valid[i]:
-            continue
-        if seen < capacity:
-            buf[seen] = items[i]
-        elif j[i] < capacity:
-            buf[j[i]] = items[i]
-        seen += 1
-    return buf, seen
+# ------------------------------------------------------------ NFSP runs
+EXAMPLES = os.path.dirname(selfplay_common.__file__)
 
 
-@pytest.mark.parametrize("name", sorted(RESERVOIR_FNS))
-def test_reservoir_matches_algorithm_r(name: str) -> None:
-    fn = jax.jit(RESERVOIR_FNS[name])
-    buffer_cls = (
-        kuhn_ppo_nfsp.SLBufferState if name == "kuhn_ppo_nfsp" else kuhn_pqn_nfsp.SLBufferState
-    )
-    capacity, batch = 37, 50
-    rs = np.random.RandomState(0)
-    buffer = buffer_cls(
-        obs=jnp.zeros((capacity, 9), jnp.float32),
-        action_mask=jnp.zeros((capacity, 2), jnp.bool_),
-        action=jnp.zeros((capacity,), jnp.int32),
-        seen=jnp.int32(0),
-        size=jnp.int32(0),
-    )
-    ref_buf = np.full(capacity, -1, dtype=np.int64)
-    ref_seen = 0
-    item_id = 0
-    for i in range(12):
-        valid = rs.rand(batch) < (0.3 if i < 2 else 0.8)
-        ids = np.arange(item_id, item_id + batch)
-        item_id += batch
-        obs = np.zeros((batch, 9), np.float32)
-        obs[:, 0] = ids  # the item id, to identify what was kept
-        rng = jax.random.PRNGKey(i)
-        buffer = fn(
-            buffer, jnp.asarray(obs), jnp.ones((batch, 2), jnp.bool_),
-            jnp.asarray(ids % 2, jnp.int32), jnp.asarray(valid), rng,
-        )
-        # the same draws as reservoir_append
-        k = ref_seen + np.cumsum(valid) - valid
-        j = np.asarray(jax.random.randint(rng, k.shape, 0, k + 1, dtype=jnp.int32))
-        ref_buf, ref_seen = _algorithm_r(ref_buf, ref_seen, ids, valid, j)
-        kept = np.asarray(buffer.obs[:, 0]).astype(np.int64)
-        filled = ref_buf >= 0
-        np.testing.assert_array_equal(kept[filled], ref_buf[filled])
-        np.testing.assert_array_equal(
-            np.asarray(buffer.action)[filled], ref_buf[filled] % 2
-        )
-        assert int(buffer.seen) == ref_seen
-        assert int(buffer.size) == min(capacity, ref_seen)
-    assert ref_seen > 3 * capacity  # the buffer filled up and kept replacing
+@pytest.mark.parametrize("method", ["ppo", "pqn"])
+def test_nfsp_run_exact_and_vs_random(tmp_path, method: str) -> None:
+    """6 updates, exact evaluation every 2 (and after the last), evaluation
+    against random every 4 (and after the last)."""
+    register_resolvers()
+    cfg = OmegaConf.load(os.path.join(EXAMPLES, "kuhn", f"config_{method}_nfsp.yaml"))
+    del cfg["hydra"]
+    cfg.merge_with_dotlist([
+        "num_seeds=1", "num_timesteps=768", "num_envs=8",
+        "num_steps_per_env_per_update=16", "num_minibatches=2", "num_epochs=1",
+        "fc_dim_size=16", "sl_reservoir_capacity=200", "sl_batch_size=8",
+        "sl_num_steps_per_update=2", "exact_eval_interval=2", "compare_episodes=4",
+        "compare_interval=4", "save_checkpoints=false", f"save_dir={tmp_path}",
+    ])
+    config = OmegaConf.to_container(cfg, resolve=True)
+    algorithm = PPONFSP if method == "ppo" else PQNNFSP
+    rows = read_results(selfplay_common.run(config, selfplay_common.kuhn_game, algorithm))
+    assert [r["update_step"] for r in rows] == list(range(6))
+    for r in rows:
+        u = r["update_step"]
+        exact = u % 2 == 0 or u == 5
+        assert ("exploitability" in r) == ("br_exploitability" in r) == exact
+        assert ("value_vs_random" in r) == ("game/p0_bet_jack" in r) == exact
+        if exact:
+            assert 0.0 <= r["exploitability"] < 1.0
+            assert 0.0 <= r["br_exploitability"] <= 2.0  # payoffs are at most 2
+        sampled = {k for k in r if selfplay_common.is_eval_metric(k)}
+        own = {k for k in sampled if "_br_vs_" not in k}
+        br = {k[: -len("_br_vs_random")] + "_vs_random" for k in sampled - own}
+        assert (len(own) > 0) == (u % 4 == 0 or u == 5)
+        assert br == own
+        if own:
+            for name in ("vs_random", "br_vs_random"):
+                _check_vs_random(r, name, 4)
 
 
-def test_reservoir_uniform_under_vmap() -> None:
-    """Under vmap over seeds every valid item is kept with prob capacity / n."""
-    capacity, batch, num_batches, trials = 8, 16, 4, 4000
-    rs = np.random.RandomState(1)
-    valid = rs.rand(num_batches, batch) < 0.6
-    n = int(valid.sum())
-
-    def run(rng):
-        buffer = kuhn_pqn_nfsp.SLBufferState(
-            obs=jnp.full((capacity, 1), -1.0, jnp.float32),
-            action_mask=jnp.zeros((capacity, 2), jnp.bool_),
-            action=jnp.zeros((capacity,), jnp.int32),
-            seen=jnp.int32(0),
-            size=jnp.int32(0),
-        )
-        for b in range(num_batches):
-            ids = jnp.arange(b * batch, (b + 1) * batch, dtype=jnp.float32)[:, None]
-            buffer = kuhn_pqn_nfsp.reservoir_append(
-                buffer, ids, jnp.ones((batch, 2), jnp.bool_),
-                jnp.zeros((batch,), jnp.int32), jnp.asarray(valid[b]),
-                jax.random.fold_in(rng, b),
-            )
-        return buffer.obs[:, 0]
-
-    kept = np.asarray(
-        jax.jit(jax.vmap(run))(jax.random.split(jax.random.PRNGKey(0), trials))
-    ).astype(np.int64)
-    counts = np.bincount(kept.ravel(), minlength=num_batches * batch)
-    assert (counts[~valid.ravel()] == 0).all()
-    freq = counts[valid.ravel()] / trials
-    expected = capacity / n
-    # binomial standard error ~0.0055; 5 sigma
-    assert np.abs(freq - expected).max() < 5 * np.sqrt(expected * (1 - expected) / trials)
-    assert (np.sort(kept, axis=1)[:, 1:] != np.sort(kept, axis=1)[:, :-1]).all()
-
-
-# ------------------------------------------------------------ NFSP mixing
-class _Recorder:
-    """Stands in for the wandb run of seed 0."""
-
-    def __init__(self):
-        self.rows = []
-
-    def log(self, metrics):
-        self.rows.append(metrics)
-
-
-def _nfsp_config(**extra):
-    config = dict(
-        num_envs=64, num_steps_per_env_per_update=16, num_epochs=1,
-        num_minibatches=2, lr=2.5e-4, anneal_lr=True, gamma=1.0,
-        max_grad_norm=0.5, fc_dim_size=16, anticipatory_eta=0.3,
-        sl_reservoir_capacity=500, sl_batch_size=32, sl_num_steps_per_update=2,
-        sl_lr=3e-4, eval_interval=2, env_kwargs={}, num_update_steps=4,
-        compare=True, compare_episodes=4, compare_interval=3,
-    )
-    config.update(extra)
-    config["num_gradient_steps"] = 4 * config["num_epochs"] * config["num_minibatches"]
-    return config
-
-
-def _check_per_hand(is_br, dones, players):
-    """is_br is constant over each player's decisions within a hand."""
-    hand = np.concatenate(
-        [np.zeros((1, dones.shape[1]), int), np.cumsum(dones, 0)[:-1]], 0
-    )
-    flags = {}
-    for (t, n), f in np.ndenumerate(is_br):
-        key = (n, hand[t, n], players[t, n])
-        assert flags.setdefault(key, f) == f, (t, n)
-    frac = np.mean(list(flags.values()))
-    assert 0.2 < frac < 0.4, frac  # anticipatory_eta = 0.3 per player and hand
-
-
-@pytest.mark.parametrize("name", ["kuhn_ppo_nfsp", "kuhn_pqn_nfsp"])
-def test_nfsp_mixing_per_hand(monkeypatch, tmp_path, name: str) -> None:
-    mod = {"kuhn_ppo_nfsp": kuhn_ppo_nfsp, "kuhn_pqn_nfsp": kuhn_pqn_nfsp}[name]
-    seen = {"targets": [], "reservoir": []}
-
-    def record(key, *arrays):
-        jax.debug.callback(
-            lambda *a: seen[key].append([np.asarray(x) for x in a]), *arrays
-        )
-
-    reservoir = mod.reservoir_append
-
-    def reservoir_spy(buffer, obs, action_mask, action, valid, rng):
-        record("reservoir", valid)
-        return reservoir(buffer, obs, action_mask, action, valid, rng)
-
-    monkeypatch.setattr(mod, "reservoir_append", reservoir_spy)
-    if name == "kuhn_ppo_nfsp":
-        gae = mod.per_player_gae
-
-        def targets_spy(values, rewards, dones, players, last_value, last_player, g, lam):
-            out = gae(values, rewards, dones, players, last_value, last_player, g, lam)
-            record("targets", dones, players, out[2])
-            return out
-
-        monkeypatch.setattr(mod, "per_player_gae", targets_spy)
-        config = _nfsp_config(
-            gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.0, vf_coef=1.0
-        )
-    else:
-        q_targets = mod.per_player_q_lambda_targets
-
-        def targets_spy(q_max, rewards, dones, players, traces, last_q, last_player, g):
-            out = q_targets(q_max, rewards, dones, players, traces, last_q, last_player, g)
-            record("targets", dones, players, out[1], traces)
-            return out
-
-        monkeypatch.setattr(mod, "per_player_q_lambda_targets", targets_spy)
-        config = _nfsp_config(
-            start_e=1.0, end_e=0.05, exploration_fraction=0.5, q_lambda=0.9
-        )
-    logger = _Recorder()
-    monkeypatch.setattr(mod, "RESULTS_LOG", ResultsLog(str(tmp_path), [logger]))
-    jax.block_until_ready(
-        jax.jit(mod.make_train(config))(jax.random.PRNGKey(0), jnp.int32(0))
-    )
-    jax.effects_barrier()
-
-    T, N = config["num_steps_per_env_per_update"], config["num_envs"]
-    assert len(seen["targets"]) == len(seen["reservoir"]) == len(logger.rows) == 4
-    is_br = np.concatenate([r[0].reshape(T, N) for r in seen["reservoir"]])
-    dones = np.concatenate([r[0] for r in seen["targets"]])
-    players = np.concatenate([r[1] for r in seen["targets"]])
-    _check_per_hand(is_br, dones, players)  # hands span updates too
-    for u, row in enumerate(logger.rows):
-        valid = seen["targets"][u][2]
-        br = seen["reservoir"][u][0].reshape(T, N)
-        if name == "kuhn_ppo_nfsp":
-            assert row["ppo_sample_frac"] == np.float32((valid & br).mean())
-        else:
-            assert row["q_sample_frac"] == np.float32(valid.mean())
-            np.testing.assert_array_equal(
-                seen["targets"][u][3], np.float32(0.9) * br.astype(np.float32)
-            )
-        has_expl = "exploitability" in row
-        assert has_expl == (u % 2 == 0 or u == 3)
-        assert ("exploitability_br" in row) == has_expl
-        assert ("value_vs_random" in row) == ("value_br_vs_random" in row) == has_expl
-        if has_expl:
-            assert 0.0 <= row["exploitability"] < 1.0
-            assert 0.0 <= row["exploitability_br"] <= 2.0  # payoffs are at most 2
-        # against random: compare_interval 3 and the last update
-        sampled = [k for k in row if k.endswith("_vs_random") and "value_" not in k]
-        assert len(sampled) == (12 if u in (0, 3) else 0)  # 6 metrics x 2 policies
+def _check_vs_random(record: dict, name: str, n: int) -> None:
+    """The evaluation against random of one policy: n complete Kuhn hands."""
+    win, loss, draw = (record[f"{k}_rate_{name}"] for k in ("win", "loss", "draw"))
+    assert win + loss + draw == pytest.approx(1.0)
+    assert draw == 0.0  # no ties in Kuhn
+    assert win * n == pytest.approx(round(win * n), abs=1e-4)  # n hands
+    assert record[f"win_rate_decided_{name}"] == pytest.approx(win)
+    assert 2.0 <= record[f"avg_episode_length_{name}"] <= 3.0  # complete hands
+    ret = record[f"avg_return_{name}"]
+    assert -2.0 <= ret <= 2.0 and ret * n == pytest.approx(round(ret * n), abs=1e-4)
 
 
 # ------------------------------------------------------- policy helpers
@@ -587,7 +428,7 @@ def test_policy_array_from_network() -> None:
     """softmax(logits) at every infoset, for actor-critic and actor networks."""
     for net in (
         ActorCriticDiscreteMLP(action_dim=2, hidden_dim=16),
-        kuhn_pqn_nfsp.ActorDiscreteMLP(action_dim=2, hidden_dim=16),
+        ActorDiscreteMLP(action_dim=2, hidden_dim=16),
     ):
         params = net.init(jax.random.PRNGKey(1), jnp.zeros((1, 9)))
         params = jax.tree_util.tree_map(lambda x: x * 3.0, params)  # not uniform

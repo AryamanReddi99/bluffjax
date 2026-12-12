@@ -2,16 +2,18 @@
 
 NFSP (Heinrich & Silver 2016) trains its average policy on the actions of a
 learned best response (BR). How far that BR is from an exact best response
-bounds how fast the average policy can approach a Nash equilibrium, so the
-NFSP scripts log it at every exact evaluation (option log_br_gap):
+bounds how fast the average policy can approach a Nash equilibrium, so
+NFSP (bluffjax/examples/nfsp_common.py) logs it at every exact evaluation
+with log_br_gap:
 
 - br_value_vs_avg: value of an exact best response against the average
   policy, averaged over both seats (in a zero-sum game this equals the
   average policy's exploitability).
-- greedy_value_vs_avg: value of the learned BR (the given policy table,
-  e.g. the greedy policy of a Q-network) against the average policy.
+- learned_value_vs_avg: value of the learned BR (the given policy table:
+  PPO-NFSP's softmax policy, PQN-NFSP's greedy one) against the average
+  policy.
 - br_gap_vs_avg: their difference (>= 0; 0 for an exact best response).
-- br_value_vs_mix, greedy_value_vs_mix, br_gap_vs_mix: the same against the
+- br_value_vs_mix, learned_value_vs_mix, br_gap_vs_mix: the same against the
   NFSP opponent sigma, the average policy mixed per hand with the learned BR
   (the BR with probability eta for a whole hand), converted to a behaviour
   strategy with reach weights. This is the opponent the BR is trained
@@ -93,6 +95,6 @@ def br_gap_metrics(avg: np.ndarray, br: np.ndarray, eta: float) -> dict[str, flo
     for name, opponent in (("avg", avg), ("mix", hand_mixture(avg, br, eta))):
         best, got = _values(br, opponent)
         out[f"br_value_vs_{name}"] = best
-        out[f"greedy_value_vs_{name}"] = got
+        out[f"learned_value_vs_{name}"] = got
         out[f"br_gap_vs_{name}"] = best - got
     return out

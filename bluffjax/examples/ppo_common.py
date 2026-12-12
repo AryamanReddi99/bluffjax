@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from bluffjax.examples.parallel_nfsp_common import sample_logits
+from bluffjax.examples.eval_common import sample_logits
 from bluffjax.examples.selfplay_common import (
     Algorithm,
     HParams,
@@ -73,12 +73,19 @@ class PPO(Algorithm):
         return tx, lr
 
     def act(self, params, obs, action_mask, keys, update_step, h):
+        action, aux, probs, _ = self.act_and_logits(
+            params, obs, action_mask, keys, update_step, h
+        )
+        return action, aux, probs
+
+    def act_and_logits(self, params, obs, action_mask, keys, update_step, h):
+        """act() and the masked logits the actions were drawn from."""
         logits, value = self.network.apply(params, obs)
         logits = jnp.where(action_mask, logits, -jnp.inf)
         pi = distrax.Categorical(logits=logits)
         action = pi.sample(seed=keys[0])
         aux = {"log_prob": pi.log_prob(action), "value": value}
-        return action, aux, jax.nn.softmax(logits, axis=-1)
+        return action, aux, jax.nn.softmax(logits, axis=-1), logits
 
     # The regularisation of the loss: PPO's entropy bonus. MMD replaces it.
 
@@ -97,6 +104,11 @@ class PPO(Algorithm):
     def after_update(self, params, extra, h):
         return extra
 
+    def stop_epochs(self, h):
+        """minibatch_epochs' early stop (stats of an epoch -> stop after
+        it), or None: every epoch runs."""
+        return None
+
     def update(self, train_state, extra, rollout: Rollout, rng, update_step, h):
         tr = rollout.tr
         _, last_value = self.network.apply(train_state.params, rollout.last_obs)
@@ -112,7 +124,7 @@ class PPO(Algorithm):
 
         train_state, stats = minibatch_epochs(
             train_state, data, self.decision_dims, self.config["num_epochs"],
-            self.config["num_minibatches"], rng, minibatch_step,
+            self.config["num_minibatches"], rng, minibatch_step, self.stop_epochs(h),
         )
         extra = self.after_update(train_state.params, extra, h)
         metrics = {**stats, **coefs, "ppo_sample_frac": valid.mean()}

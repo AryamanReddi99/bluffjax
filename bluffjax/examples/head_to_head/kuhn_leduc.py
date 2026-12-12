@@ -18,7 +18,7 @@ PPO-NFSP, PQN-NFSP, PPO, PQN, CFR, Deep CFR, ReBeL (Kuhn only), then Random.
 Each checkpoint becomes the table of its output policy at every information
 set of the game, the table its training script computed the exploitability
 on:
-    PPO-NFSP  avg_policy_{i}, ActorCriticDiscreteMLP, softmax of the logits
+    PPO-NFSP  avg_policy_{i}, ActorDiscreteMLP, softmax of the logits
               ({kuhn,leduc}_exploitability.policy_array_from_network)
     PQN-NFSP  avg_policy_{i}, ActorDiscreteMLP, softmax of the logits
     PPO       policy_{i}, ActorCriticDiscreteMLP, softmax of the logits
@@ -457,7 +457,7 @@ def network_table(game: Game, network, params, greedy: bool) -> np.ndarray:
             fn, apply = le.policy_array_from_qnetwork, network.apply
         else:
             # leduc's policy_array_from_network takes (logits, value); the
-            # actor-only average policy of PQN-NFSP is wrapped as its script does
+            # actor-only average policy of the NFSP runs is wrapped
             fn, apply = le.policy_array_from_network, _with_value(network.apply)
         table = jax.jit(lambda p: fn(apply, p, le._INFOSET_LIST))(params)
     return np.asarray(table, dtype=np.float64)
@@ -517,7 +517,7 @@ def load_baseline(game: Game, suffix: str, run_dir: str, stage: str) -> list[Che
 
     if suffix in ("ppo_nfsp", "pqn_nfsp", "ppo", "pqn"):
         name, cls, greedy = {
-            "ppo_nfsp": ("avg_policy", ActorCriticDiscreteMLP, False),
+            "ppo_nfsp": ("avg_policy", ActorDiscreteMLP, False),
             "pqn_nfsp": ("avg_policy", ActorDiscreteMLP, False),
             "ppo": ("policy", ActorCriticDiscreteMLP, False),
             "pqn": ("q_network", QNetworkDiscreteMLP, True),

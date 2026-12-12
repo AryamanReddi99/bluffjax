@@ -277,7 +277,10 @@ def test_nolimit_raise_counts_of_every_round() -> None:
                 nl_raise_block(obs), [one_hot(c, 5) for c in counts], str(t)
             )
             p = int(state.current_player_idx)
-            assert obs[52] == float(state.chips_in[p]) and obs[53] == max(chips), t
+            np.testing.assert_allclose(
+                obs[52:54], [state.chips_in[p] / env.init_chips, max(chips) / env.init_chips],
+                rtol=1e-6, err_msg=str(t),
+            )
         assert done
 
 
@@ -355,7 +358,8 @@ def test_nolimit_first_to_act_and_facing_a_check_differ(num_agents: int) -> None
     a = np.asarray(env.obs_from_state(first))
     b = np.asarray(env.obs_from_state(facing))
     np.testing.assert_array_equal(a[:74], b[:74])  # cards, chips, raise counts
-    assert a[:52].sum() == 5 and a[52] == a[53] == 2
+    assert a[:52].sum() == 5
+    np.testing.assert_allclose(a[52:54], 2 / env.init_chips, rtol=1e-6)
     np.testing.assert_array_equal(position_block(env, a), one_hot((first_seat - sb) % num_agents, num_agents))
     np.testing.assert_array_equal(position_block(env, b), one_hot((second_seat - sb) % num_agents, num_agents))
     assert not np.array_equal(a, b)

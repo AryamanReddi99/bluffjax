@@ -249,12 +249,14 @@ def _keep(cards: int) -> int:
 
 
 def _expected_obs(env, state) -> np.ndarray:
-    """The observation built by hand from the layout in the env docstring."""
+    """The observation built by hand from the layout in the env docstring
+    (the two chip counts equal the env's up to float32 rounding: XLA may
+    multiply by 1 / init_chips instead of dividing)."""
     n, p = env.num_agents, int(state.current_player_idx)
     obs = np.zeros(67 + 7 * n, dtype=np.float32)
     obs[np.asarray(state.agent_cards[p])] = 1.0
-    obs[52] = float(state.chips_in[p])
-    obs[53] = float(np.max(np.asarray(state.chips_in)))
+    obs[52] = np.float32(state.chips_in[p]) / env.init_chips
+    obs[53] = np.float32(np.max(np.asarray(state.chips_in))) / env.init_chips
     obs[54 + int(state.stage)] = 1.0
     for j in range(n):
         drawn = int(state.num_drawn[(p + j) % n])
@@ -292,7 +294,7 @@ def test_observation_shows_stage_and_cards_drawn_by_seat():
     drawn = {sb: 5, bb: 0, co: 3}
     for p in (sb, bb, co):
         obs = np.asarray(hand.env.obs_from_state(hand.state))
-        np.testing.assert_array_equal(obs, _expected_obs(hand.env, hand.state))
+        np.testing.assert_allclose(obs, _expected_obs(hand.env, hand.state), rtol=1e-6)
         np.testing.assert_array_equal(obs[54:57], [0, 1, 0])
         hand.act(_keep(5 - drawn[p]), by=p)
     assert hand.stage == 2
@@ -300,7 +302,7 @@ def test_observation_shows_stage_and_cards_drawn_by_seat():
         np.asarray(hand.state.num_drawn), [drawn.get(i, -1) for i in range(4)]
     )
     obs = np.asarray(hand.env.obs_from_state(hand.state))
-    np.testing.assert_array_equal(obs, _expected_obs(hand.env, hand.state))
+    np.testing.assert_allclose(obs, _expected_obs(hand.env, hand.state), rtol=1e-6)
     np.testing.assert_array_equal(obs[54:57], [0, 0, 1])
     # Seen from the small blind: itself drew 5, then the BB 0, the UTG (folded)
     # nothing, the CO 3.
@@ -347,7 +349,7 @@ def test_raise_counts_of_both_betting_rounds():
         np.testing.assert_array_equal(
             _raise_block(hand.env, obs), [_one_hot(c, 5) for c in counts], str(t)
         )
-        np.testing.assert_array_equal(obs, _expected_obs(hand.env, hand.state))
+        np.testing.assert_allclose(obs, _expected_obs(hand.env, hand.state), rtol=1e-6)
         assert done == (t == len(script) - 1), t
     assert hand.stage == 2
 
@@ -530,7 +532,7 @@ def test_random_hands(num_agents):
     obs = rec["obs"].reshape(T * B, -1)
     for i in np.random.default_rng(n).choice(T * B, 200, replace=False):
         one = jax.tree_util.tree_map(lambda x: x[i], flat)
-        np.testing.assert_array_equal(obs[i], _expected_obs(_env(n)[0], one))
+        np.testing.assert_allclose(obs[i], _expected_obs(_env(n)[0], one), rtol=1e-6)
     np.testing.assert_allclose(reward.sum(-1), 0.0, atol=1e-3)  # zero-sum
     assert (reward[~done] == 0).all()
 

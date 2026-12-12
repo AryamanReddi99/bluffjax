@@ -95,7 +95,7 @@ class MMD(PPO):
             )
         self.moving = config["magnet"] == "moving"
 
-    def init_extra(self, params):
+    def init_extra(self, params, obs, rng, h):
         return params if self.moving else ()
 
     def act(self, params, obs, action_mask, keys, update_step, h):
@@ -147,8 +147,8 @@ class MMD(PPO):
             )
         return train_state, extra, metrics
 
-    def exact_extra(self, extra):
-        return {"magnet_": extra} if self.moving else {}
+    def exact_extra(self, params, extra):
+        return {"magnet_": (self.eval_probs, extra)} if self.moving else {}
 
     def checkpoints(self, params, extra):
         nets = {"policy": params}

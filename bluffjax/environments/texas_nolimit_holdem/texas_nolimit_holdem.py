@@ -23,8 +23,9 @@ won minus chips put in, ties split the pot.
 
 Observation (of the player to act, 74 + num_agents floats, layout in
 obs_from_state): its cards and the board dealt so far, its own and the
-largest chips in the pot, the number of raises in every betting round and its
-position relative to the small blind.
+largest chips in the pot (divided by the starting stack init_chips), the
+number of raises in every betting round and its position relative to the
+small blind.
 """
 
 import jax
@@ -109,8 +110,10 @@ class TexasNoLimitHoldem(AECEnv):
         Observation format (74 + num_agents dimensions):
         - Dimensions 0-51: One-hot encoding of cards (hand cards + public
           cards dealt so far)
-        - Dimension 52: Current player's chips in the pot (raw chips)
-        - Dimension 53: Max chips in the pot among all players (raw chips)
+        - Dimension 52: Current player's chips in the pot, divided by the
+          starting stack init_chips (in [0, 1])
+        - Dimension 53: Max chips in the pot among all players, divided by
+          init_chips (in [0, 1])
         - Dimensions 54-73: One-hot encoding of the number of bets and raises
           (actions 1-3, any size, all-in included; the blinds don't count) in
           each betting round: 54 + 5 * r + k for round r (0 preflop, 1 flop,
@@ -149,8 +152,9 @@ class TexasNoLimitHoldem(AECEnv):
         obs = jnp.where(stage >= 3, obs.at[river].set(1.0), obs)
 
         current_player = state.current_player_idx
-        obs = obs.at[52].set(state.chips_in[current_player].astype(jnp.float32))
-        obs = obs.at[53].set(jnp.max(state.chips_in).astype(jnp.float32))
+        chips = state.chips_in.astype(jnp.float32) / self.init_chips
+        obs = obs.at[52].set(chips[current_player])
+        obs = obs.at[53].set(jnp.max(chips))
 
         raise_counts = jnp.minimum(state.raise_nums, RAISE_COUNT_VALUES - 1)
         raise_idx = (

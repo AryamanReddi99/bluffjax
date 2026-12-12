@@ -266,7 +266,7 @@ def _fake_runs(root, game: h2h.Game, with_logs=True):
 
     key = game.key
     expected = {}  # participant -> list of tables (the scripts' functions)
-    rl = {"ppo_nfsp": ("avg_policy", ActorCriticDiscreteMLP, False),
+    rl = {"ppo_nfsp": ("avg_policy", ActorDiscreteMLP, False),
           "pqn_nfsp": ("avg_policy", ActorDiscreteMLP, False),
           "ppo": ("policy", ActorCriticDiscreteMLP, False),
           "pqn": ("q_network", QNetworkDiscreteMLP, True)}

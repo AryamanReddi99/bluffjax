@@ -1,26 +1,24 @@
 """Short real runs of the Hold'em training scripts (CPU):
 
 - PPO-NFSP and PQN-NFSP for Limit and No-Limit (bluffjax/examples/HUL,
-  HUNL): results.jsonl holds every update of every seed with the game/ and
-  game_br/ metrics (split by the policy the credited player follows), the
-  evaluation results only when evaluated, the metric carry persists across
-  rollouts, the half checkpoint is the networks after exactly
-  half_update_steps updates, and half/ and full/ load strictly into the
-  scripts' networks (also as the actor-critic evaluation opponent); the
-  No-Limit networks see the chip counts divided by the starting stack;
-- their evaluation (holdem_rebel.agent.play_hands): exactly compare_episodes
-  complete hands per policy, every deal from both seats, every
-  compare_interval updates and after the last, logged from exactly those
-  hands; random against random gives symmetric results; it doesn't change
-  training; ReBeL as the opponent;
+  HUNL, through selfplay_common.run): results.jsonl holds every update of
+  every instance with the game/ and game_br/ metrics (split by the policy
+  the credited player follows; every hand that ended is counted in one of
+  them), the evaluation against random only when evaluated, and half/ and
+  full/ hold avg_policy_{i} and br_{i}, which load strictly into the
+  documented networks; with every player on the average policy (eta 0)
+  game_br/ is empty, with every player on the BR (eta 1) game/;
+- holdem_rebel.agent.play_hands: exactly num_hands complete hands, every
+  deal from both seats;
 - ReBeL (bluffjax/examples/holdem_rebel/train.py) with a tiny budget: run
   directory, results.jsonl with the evaluation (avg_return_vs_<opp>,
   avg_return_se_vs_<opp>, final/...) and the self-play game metrics at every
   evaluation, half/value_net_0 and full/value_net_0 value networks with
-  their metadata.
+  their metadata;
+- holdem_rebel/eval_nfsp.py plays the average policies of an NFSP run
+  directory against a ReBeL value network file.
 """
 
-import functools
 import math
 import os
 
@@ -46,15 +44,9 @@ def _baselines():
         pytest.importorskip(module)
 
 
-def _module(name):
-    import importlib
-
-    folder = "HUL" if name.startswith("hul") else "HUNL"
-    return importlib.import_module(f"bluffjax.examples.{folder}.{name}")
-
-
 def tiny_config(name, save_dir, **extra):
-    """The script's config file with a tiny budget (5 updates, half after 2)."""
+    """The script's config file with a tiny budget (5 updates of 8 envs x 6
+    steps, half after 2)."""
     folder = "HUL" if name.startswith("hul") else "HUNL"
     algo = name.split("_")[1]
     config = OmegaConf.to_container(
@@ -62,84 +54,119 @@ def tiny_config(name, save_dir, **extra):
     )
     del config["hydra"]
     config.update(
-        num_envs=8, num_steps_per_env_per_update=6, num_epochs=1, num_minibatches=2,
-        fc_dim_size=16, sl_reservoir_capacity=256, sl_batch_size=16,
-        sl_num_steps_per_update=2, anticipatory_eta=0.4, num_seeds=2,
-        compare=True, compare_mode="random", compare_episodes=5, compare_interval=3,
-        save_dir=str(save_dir), wandb=False, num_update_steps=5,
+        num_timesteps=5 * 8 * 6, num_envs=8, num_steps_per_env_per_update=6,
+        num_epochs=1, num_minibatches=2, fc_dim_size=16, sl_reservoir_capacity=256,
+        sl_batch_size=16, sl_num_steps_per_update=2, anticipatory_eta=0.4,
+        num_seeds=2, compare=True, compare_episodes=4, compare_interval=3,
+        save_dir=str(save_dir), wandb=False,
     )
     config.update(extra)
-    config["half_update_steps"] = config["num_update_steps"] // 2
-    config["num_gradient_steps"] = (
-        config["num_update_steps"] * config["num_epochs"] * config["num_minibatches"]
-    )
     return config
 
 
-def run(mod, config, monkeypatch, num_updates=None, seeds=2):
-    """Runs the vmapped seeds as main() does; returns (run_dir, final state)."""
-    from bluffjax.examples.run_utils import ResultsLog, make_run_dir
+def run(name, config):
+    """selfplay_common.run of the script's game and algorithm; the run dir."""
+    from bluffjax.examples import nfsp_common
+    from bluffjax.examples import selfplay_common as SC
 
-    train = mod.make_train(config)
-    run_dir = make_run_dir(config)
-    monkeypatch.setattr(mod, "RESULTS_LOG", ResultsLog(run_dir, []))
-    keys = jax.random.split(KEY, seeds)
-    fn = train if num_updates is None else functools.partial(train, num_updates=num_updates)
-    out = jax.block_until_ready(jax.jit(jax.vmap(fn))(keys, jnp.arange(seeds)))
-    jax.effects_barrier()
-    return run_dir, out
+    game = SC.hul_game if name.startswith("hul") else SC.hunl_game
+    algo = nfsp_common.PPONFSP if "ppo" in name else nfsp_common.PQNNFSP
+    return SC.run(config, game, algo)
 
 
 def networks(name, env, hidden):
-    """The (average policy, BR) network classes the script documents."""
+    """The (average policy, BR) networks nfsp_common documents."""
     from bluffjax.networks.mlp import ActorCriticDiscreteMLP, ActorDiscreteMLP, QNetworkDiscreteMLP
 
     A = env.num_actions
-    if "ppo" in name:
-        avg, br = ActorCriticDiscreteMLP(A, hidden), ActorCriticDiscreteMLP(A, hidden)
-    else:
-        avg, br = ActorDiscreteMLP(A, hidden), QNetworkDiscreteMLP(A, hidden)
-    if name.startswith("hunl"):
-        # chip_scaled: the two chip counts (features 52 and 53) divided by the
-        # 100-chip stack, the MLP's parameters under "net"
-        from bluffjax.networks.scaled_input import ScaledInput
-
-        avg, br = (ScaledInput(net=net, start=52, stop=54, factor=1 / 100) for net in (avg, br))
-    return avg, br
+    br = ActorCriticDiscreteMLP(A, hidden) if "ppo" in name else QNetworkDiscreteMLP(A, hidden)
+    return ActorDiscreteMLP(A, hidden), br
 
 
-EVAL_STATS = (
-    "avg_return", "win_rate", "loss_rate", "draw_rate", "win_rate_decided",
-    "avg_episode_length",
-)
+@pytest.mark.parametrize("name", NAMES)
+def test_nfsp_run_log_metrics_and_checkpoints(name, tmp_path):
+    from bluffjax.examples.run_utils import checkpoint_path, load_params, read_results
 
+    config = tiny_config(name, tmp_path)
+    run_dir = run(name, config)
+    U = config["num_update_steps"]
+    assert U == 5 and config["half_update_steps"] == 2
+    env = make(ENV_IDS[name.split("_")[0]], **config["env_kwargs"])
+    gm = make_metrics(ENV_IDS[name.split("_")[0]], env)
 
-def eval_names(opponent):
-    """The evaluation metrics of both policies against `opponent`: the
-    average policy's {stat}_vs_{opponent} and the BR's {stat}_br_vs_{opponent}."""
-    return {f"{stat}_{p}vs_{opponent}" for stat in EVAL_STATS for p in ("", "br_")} | {
-        "eval_unfinished_hands"
+    # results.jsonl: every update of every instance, with the game metrics
+    rows = read_results(run_dir)
+    assert sorted((r["seed_index"], r["update_step"]) for r in rows) == [
+        (i, u) for i in range(2) for u in range(U)
+    ]
+    T, N = config["num_steps_per_env_per_update"], config["num_envs"]
+    for r in rows:
+        assert r["env_steps"] == (r["update_step"] + 1) * T * N
+        # every compare_interval updates (0, 3) and after the last one (4)
+        evaluated = r["update_step"] in (0, 3, 4)
+        assert ("win_rate_vs_random" in r) == ("win_rate_br_vs_random" in r) == evaluated
+        for prefix in ("game", "game_br"):
+            for rate in gm.rate_names:
+                v = r[f"{prefix}/{rate}"]
+                assert math.isnan(v) or 0.0 <= v <= 1.0, (prefix, rate, v)
+            for k, v in r.items():
+                if k.startswith(f"{prefix}/n_"):
+                    assert v >= 0 and v == int(v), (k, v)
+    # every hand that ended is in game/ or game_br/ (credited to both players,
+    # by the policy each follows)
+    if name.startswith("hul"):
+        for r in rows:
+            assert r["game/n_hands"] + r["game_br/n_hands"] == 2 * r["episodes_completed"]
+            assert r["game/n_hands_sb"] + r["game_br/n_hands_sb"] == r["episodes_completed"]
+    assert sum(r["game/n_aggressive"] + r["game_br/n_aggressive"] for r in rows) > 0
+    assert sum(r["game_br/n_aggressive"] for r in rows) > 0
+
+    # half/ and full/ files, loaded strictly into the documented networks
+    found = {
+        os.path.relpath(os.path.join(d, f), run_dir)
+        for d, _, files in os.walk(run_dir) for f in files
     }
+    assert found == {"config.yaml", "results.jsonl", "sweep.json"} | {
+        f"{stage}/{net}_{i}.msgpack"
+        for stage in ("half", "full") for net in ("avg_policy", "br") for i in range(2)
+    }
+    obs = jnp.zeros((env.obs_dim,))
+    loaded = {}
+    for net, file in zip(networks(name, env, config["fc_dim_size"]), ("avg_policy", "br")):
+        for stage in ("half", "full"):
+            loaded[stage, file] = load_params(
+                checkpoint_path(run_dir, stage, file, 0), net.init(KEY, obs)
+            )
+    for file in ("avg_policy", "br"):  # the half checkpoint is an earlier network
+        diff = jax.tree_util.tree_map(
+            lambda a, b: float(np.abs(np.asarray(a) - np.asarray(b)).max()),
+            loaded["half", file], loaded["full", file],
+        )
+        assert max(jax.tree_util.tree_leaves(diff)) > 1e-6, file
+    wider = networks(name, env, 2 * config["fc_dim_size"])
+    for file, net in (("avg_policy", wider[0]), ("br", wider[1])):
+        with pytest.raises(ValueError):  # strict: another network doesn't load
+            load_params(checkpoint_path(run_dir, "full", file, 0), net.init(KEY, obs))
 
 
-def spy_play_hands(mod, monkeypatch, learner=None):
-    """Records the hands of every evaluation the script plays (one
-    HandsResult per seed, policy and evaluation, in no particular order).
-    With `learner`, that player plays instead of the script's policy."""
-    from bluffjax.examples.holdem_rebel import agent
+@pytest.mark.parametrize("name", ["hul_ppo_nfsp", "hunl_pqn_nfsp"])
+def test_nfsp_game_metrics_follow_the_policy(name, tmp_path):
+    """With every player on the average policy (eta 0) game_br/ has no
+    events, with every player on the BR (eta 1) game/ has none."""
+    from bluffjax.examples.run_utils import read_results
 
-    records = []
-
-    def record(*fields):
-        records.append(agent.HandsResult(*(np.asarray(x) for x in fields)))
-
-    def spy(env, game, player_a, *args, **kwargs):
-        out = agent.play_hands(env, game, learner or player_a, *args, **kwargs)
-        jax.debug.callback(record, *out)
-        return out
-
-    monkeypatch.setattr(mod, "play_hands", spy)
-    return records
+    # PQN: a fixed epsilon, so that an untrained greedy BR still folds in
+    # every update
+    explore = {"start_e": 0.3, "end_e": 0.3} if "pqn" in name else {}
+    for eta, empty, full in ((0.0, "game_br", "game"), (1.0, "game", "game_br")):
+        config = tiny_config(name, tmp_path / str(eta), anticipatory_eta=eta, compare=False,
+                             num_timesteps=2 * 8 * 6, save_checkpoints=False, **explore)
+        for r in read_results(run(name, config)):
+            ns = [k for k in r if k.startswith(f"{empty}/n_")]
+            assert ns and all(r[k] == 0 for k in ns)
+            rates = [k for k in r if k.startswith(f"{empty}/") and not k.startswith(f"{empty}/n_")]
+            assert all(math.isnan(r[k]) for k in rates)
+            assert r[f"{full}/n_aggressive"] > 0 and r[f"{full}/n_folds"] > 0
 
 
 def check_eval_hands(records, num_hands):
@@ -150,225 +177,6 @@ def check_eval_hands(records, num_hands):
         assert h.finished.all() and (h.hand_length >= 1).all()
         np.testing.assert_array_equal(h.deal, np.arange(num_hands) // 2)
         np.testing.assert_array_equal(h.seat_a, (h.seat_a[0] + np.arange(num_hands)) % 2)
-
-
-def eval_summary(h):
-    """The logged metrics of one evaluation, computed from its hands."""
-    r = h.rewards
-    win, loss = (r > 0).mean(), (r < 0).mean()
-    decided = win / (win + loss) if win + loss > 0 else np.nan
-    return (r.mean(), win, loss, (r == 0).mean(), decided, h.hand_length.mean())
-
-
-def check_eval_rows(rows, records, opponent, num_hands):
-    """The evaluation metrics of the evaluated rows are those of exactly the
-    recorded hands (two per row, one per policy)."""
-    from_rows = []
-    for r in rows:
-        assert int(r["eval_unfinished_hands"]) == 0
-        for p in ("", "br_"):  # the average policy, the BR
-            stats = [r[f"{stat}_{p}vs_{opponent}"] for stat in EVAL_STATS]
-            ret, win, loss, draw, decided, length = stats
-            for rate in (win, loss, draw):  # a whole number of hands (float32 rates)
-                assert rate * num_hands == pytest.approx(round(rate * num_hands), abs=0.01)
-            assert win + loss + draw == pytest.approx(1.0)
-            if win + loss > 0:
-                assert decided == pytest.approx(win / (win + loss))
-            else:  # every hand a split pot: no decided hand
-                assert math.isnan(decided)
-            from_rows.append((ret, win, loss, draw, decided, length))
-    from_hands = [eval_summary(h) for h in records]
-    assert len(from_hands) == len(from_rows)
-    key = lambda t: tuple(-1.0 if math.isnan(x) else round(float(x), 3) for x in t)  # noqa: E731
-    for got, want in zip(sorted(from_rows, key=key), sorted(from_hands, key=key)):
-        np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
-
-
-def _leaves_equal(a, b):
-    return all(
-        np.array_equal(np.asarray(x), np.asarray(y))
-        for x, y in zip(jax.tree_util.tree_leaves(a), jax.tree_util.tree_leaves(b))
-    )
-
-
-def _max_diff(a, b):
-    return max(
-        float(np.abs(np.asarray(x) - np.asarray(y)).max())
-        for x, y in zip(jax.tree_util.tree_leaves(a), jax.tree_util.tree_leaves(b))
-    )
-
-
-@pytest.mark.parametrize("name", NAMES)
-def test_nfsp_run_log_metrics_and_checkpoints(name, monkeypatch, tmp_path):
-    from bluffjax.examples.run_utils import checkpoint_path, load_params, read_results
-
-    mod = _module(name)
-    config = tiny_config(name, tmp_path)
-    U, num_half = config["num_update_steps"], config["half_update_steps"]
-    records = spy_play_hands(mod, monkeypatch)
-    run_dir, full = run(mod, config, monkeypatch)
-    records = list(records)  # this run's evaluations
-    env = make(ENV_IDS[name.split("_")[0]], **config["env_kwargs"])
-    gm = make_metrics(ENV_IDS[name.split("_")[0]], env)
-
-    # results.jsonl: every update of every seed, with the game metrics
-    rows = read_results(run_dir)
-    assert len(rows) == 2 * U
-    assert sorted((r["seed_index"], r["update_step"]) for r in rows) == [
-        (i, u) for i in range(2) for u in range(U)
-    ]
-    T, N = config["num_steps_per_env_per_update"], config["num_envs"]
-    for r in rows:
-        assert r["env_steps"] == (r["update_step"] + 1) * T * N
-        assert r["wall_time"] >= 0
-        # every compare_interval updates (0, 3) and after the last one (4)
-        evaluated = r["update_step"] in (0, 3, 4)
-        assert "evaluated" not in r  # the flag isn't logged
-        names = {k for k in r if "_vs_" in k or k.startswith("eval_")}
-        assert names == (eval_names("random") if evaluated else set())
-        for prefix in ("game", "game_br"):
-            for rate in gm.rate_names:
-                v = r[f"{prefix}/{rate}"]
-                assert math.isnan(v) or 0.0 <= v <= 1.0, (prefix, rate, v)
-            for k, v in r.items():
-                if k.startswith(f"{prefix}/n_"):
-                    assert v >= 0 and v == int(v), (k, v)
-    # every hand that ended is in game/ or game_br/ (credited to every player
-    # dealt in, by the policy each follows)
-    if name.startswith("hul"):
-        for r in rows:
-            hands = r["game/n_hands"] + r["game_br/n_hands"]
-            assert hands == 2 * r["episodes_completed"]
-            assert r["game/n_hands_sb"] + r["game_br/n_hands_sb"] == r["episodes_completed"]
-    assert sum(r["game/n_aggressive"] + r["game_br/n_aggressive"] for r in rows) > 0
-    assert sum(r["game_br/n_aggressive"] for r in rows) > 0
-
-    # evaluation: 2 policies x 3 evaluations x 2 seeds, compare_episodes hands
-    # each, and the logged metrics are those of exactly these hands
-    assert len(records) == 2 * 3 * 2
-    check_eval_hands(records, config["compare_episodes"])
-    check_eval_rows([r for r in rows if "win_rate_vs_random" in r], records, "random",
-                    config["compare_episodes"])
-
-    # the evaluation doesn't change training
-    _, off = run(mod, tiny_config(name, tmp_path / "off", compare=False), monkeypatch)
-    assert _leaves_equal(off.avg_train_state.params, full.avg_train_state.params)
-    assert _leaves_equal(off.br_train_state.params, full.br_train_state.params)
-
-    # the carry is the hand in progress, kept across rollouts
-    carry = full.metric_carry
-    state = full.state
-    aggressive = np.asarray(carry.bluff.aggressive).sum(-2)  # (seeds, envs, streets)
-    np.testing.assert_array_equal(aggressive, np.asarray(state.raise_nums))
-    raised = np.asarray(state.chips_in).max(-1) > 2  # a bet or raise this hand
-    np.testing.assert_array_equal(aggressive.sum(-1) > 0, raised)
-    assert raised.any() and (np.asarray(state.stage) > 0).any()
-
-    # half checkpoint: the networks after exactly num_half updates
-    for n in (num_half - 1, num_half, num_half + 1):
-        _, part = run(mod, config, monkeypatch, num_updates=n)
-        for net in ("avg_params", "br_params"):
-            got = getattr(full.half, net)
-            want = getattr(part, "avg_train_state" if net == "avg_params" else "br_train_state").params
-            if n == num_half:
-                assert _leaves_equal(got, want), net
-            else:
-                assert _max_diff(got, want) > 1e-6, (net, n)
-    assert _max_diff(full.half.avg_params, full.avg_train_state.params) > 1e-6
-
-    # half/ and full/ files, loaded strictly into the documented networks
-    mod.save_checkpoints(
-        run_dir, 2, full.half,
-        mod.Checkpoint(full.avg_train_state.params, full.br_train_state.params),
-    )
-    found = {
-        os.path.relpath(os.path.join(d, f), run_dir)
-        for d, _, files in os.walk(run_dir) for f in files
-    }
-    assert found == {"config.yaml", "results.jsonl"} | {
-        f"{stage}/{net}_{i}.msgpack"
-        for stage in ("half", "full") for net in ("avg_policy", "br") for i in range(2)
-    }
-    saved = OmegaConf.to_container(OmegaConf.load(os.path.join(run_dir, "config.yaml")))
-    assert saved["half_update_steps"] == num_half and saved["run_dir"] == run_dir
-    avg_net, br_net = networks(name, env, config["fc_dim_size"])
-    obs = jnp.zeros((env.obs_dim,))
-    for stage, ckpt in (("half", full.half), ("full", mod.Checkpoint(
-        full.avg_train_state.params, full.br_train_state.params
-    ))):
-        for i in range(2):
-            for net, file, params in ((avg_net, "avg_policy", ckpt.avg_params),
-                                      (br_net, "br", ckpt.br_params)):
-                loaded = load_params(
-                    checkpoint_path(run_dir, stage, file, i), net.init(KEY, obs)
-                )
-                assert _leaves_equal(loaded, jax.tree_util.tree_map(lambda x: x[i], params))
-    wider = networks(name, env, 2 * config["fc_dim_size"])
-    for file, net in (("avg_policy", wider[0]), ("br", wider[1])):
-        with pytest.raises(ValueError):  # strict: another network doesn't load
-            load_params(checkpoint_path(run_dir, "full", file, 0), net.init(KEY, obs))
-
-    # the PPO-NFSP networks as the actor-critic evaluation opponent
-    if "ppo" in name:
-        for other in (name, name.replace("ppo", "pqn")):
-            eval_config = tiny_config(
-                other, tmp_path / "eval", num_update_steps=1, compare_mode="checkpoint",
-                compare_network_type="actor_critic",
-                compare_with=checkpoint_path(run_dir, "full", "avg_policy", 1),
-            )
-            eval_dir, _ = run(_module(other), eval_config, monkeypatch, seeds=1)
-            (row,) = read_results(eval_dir)
-            assert {k for k in row if "_vs_" in k or k.startswith("eval_")} == eval_names(
-                "baseline"
-            )
-            assert all(np.isfinite(row[k]) for k in eval_names("baseline"))
-            assert row["eval_unfinished_hands"] == 0
-
-
-@pytest.mark.parametrize("name", ["hunl_ppo_nfsp", "hunl_pqn_nfsp"])
-def test_hunl_networks_see_chips_divided_by_the_stack(name):
-    """chip_scaled divides exactly the two chip counts of the observation
-    (features 52 and 53) by the env's starting stack; the card, raise-count
-    and position indicators pass through."""
-    import flax.linen as nn
-
-    class Identity(nn.Module):
-        @nn.compact
-        def __call__(self, x):
-            return x
-
-    env = make("texas_nolimit_holdem", num_agents=2, init_chips=80)
-    _, obs = env.reset(KEY)
-    obs = obs.at[52:54].set(jnp.array([7.0, 30.0]))
-    net = _module(name).chip_scaled(Identity(), env)
-    out = np.asarray(net.apply(net.init(KEY, obs), obs))
-    assert out.shape == (env.obs_dim,) == (76,)
-    np.testing.assert_allclose(out[52:54], [7.0 / 80, 30.0 / 80])
-    np.testing.assert_array_equal(out[:52], np.asarray(obs[:52]))
-    np.testing.assert_array_equal(out[54:], np.asarray(obs[54:]))
-    assert out[54:].sum() == 4 + 1  # a raise count per round and the position
-
-
-@pytest.mark.parametrize("name", ["hul_ppo_nfsp", "hunl_pqn_nfsp"])
-def test_nfsp_game_metrics_follow_the_policy(name, monkeypatch, tmp_path):
-    """With every player on the average policy (eta 0) game_br/ has no
-    events, with every player on the BR (eta 1) game/ has none."""
-    from bluffjax.examples.run_utils import read_results
-
-    mod = _module(name)
-    # PQN: a fixed epsilon, so that an untrained greedy BR still folds in
-    # every update (the configured schedule is greedy after the first)
-    explore = {"start_e": 0.3, "end_e": 0.3} if "pqn" in name else {}
-    for eta, empty, full in ((0.0, "game_br", "game"), (1.0, "game", "game_br")):
-        config = tiny_config(name, tmp_path / str(eta), anticipatory_eta=eta, compare=False,
-                             num_update_steps=2, **explore)
-        run_dir, _ = run(mod, config, monkeypatch)
-        for r in read_results(run_dir):
-            ns = [k for k in r if k.startswith(f"{empty}/n_")]
-            assert ns and all(r[k] == 0 for k in ns)
-            rates = [k for k in r if k.startswith(f"{empty}/") and not k.startswith(f"{empty}/n_")]
-            assert all(math.isnan(r[k]) for k in rates)
-            assert r[f"{full}/n_aggressive"] > 0 and r[f"{full}/n_folds"] > 0
 
 
 # =============================================================================
@@ -407,41 +215,6 @@ def test_play_hands_exact_count_and_mirrored_deals(game_name):
     assert {int(first_seat(jax.random.PRNGKey(i))) for i in range(16)} == {0, 1}
 
 
-@pytest.mark.parametrize("name", ["hul_ppo_nfsp", "hunl_pqn_nfsp"])
-def test_eval_random_against_random_is_symmetric(name, monkeypatch, tmp_path):
-    """With random play in place of the learner, the evaluation (every
-    update, as with the default compare_interval 1) gives the symmetric
-    values of a zero-sum game: win rate = loss rate and return 0, up to
-    sampling error."""
-    from bluffjax.examples.holdem_rebel.agent import heuristic_players
-    from bluffjax.examples.holdem_rebel.game import make_game
-    from bluffjax.examples.run_utils import read_results
-
-    mod = _module(name)
-    n = 2000
-    config = tiny_config(name, tmp_path, num_update_steps=2, compare_episodes=n,
-                         compare_interval=1)
-    random_player = heuristic_players(make_game(name.split("_")[0]))["random"]
-    records = spy_play_hands(mod, monkeypatch, learner=random_player)
-    run_dir, _ = run(mod, config, monkeypatch)
-    rows = read_results(run_dir)
-    assert len(rows) == 4 and all("win_rate_vs_random" in r for r in rows)
-    assert len(records) == 2 * 2 * 2  # policies x updates x seeds
-    check_eval_hands(records, n)
-    check_eval_rows(rows, records, "random", n)
-    returns = np.concatenate([h.rewards for h in records])
-    se = returns.std() / np.sqrt(returns.size)
-    assert abs(returns.mean()) < 4 * se
-    win, loss = (returns > 0).mean(), (returns < 0).mean()
-    assert abs(win - loss) < 4 * np.sqrt((win + loss) / returns.size)
-    for r in rows:
-        for p in ("", "br_"):  # the average policy, the BR
-            w, l = r[f"win_rate_{p}vs_random"], r[f"loss_rate_{p}vs_random"]
-            assert abs(w - l) < 5 * np.sqrt((w + l) / n)
-            assert abs(r[f"avg_return_{p}vs_random"]) < 5 * returns.std() / np.sqrt(n)
-            assert r[f"win_rate_decided_{p}vs_random"] == pytest.approx(0.5, abs=0.06)
-
-
 def tiny_rebel_checkpoint(game_name, path):
     """A ReBeL value network file (random weights, 2 CFR iterations)."""
     from bluffjax.examples.holdem_rebel.agent import save_checkpoint
@@ -457,29 +230,6 @@ def tiny_rebel_checkpoint(game_name, path):
          "value_num_layers": 1, "cfr_iters": 2, "samples": 0, "seed": 0},
     )
 
-
-@pytest.mark.parametrize("name", ["hul_ppo_nfsp", "hunl_pqn_nfsp"])
-def test_eval_against_rebel(name, monkeypatch, tmp_path):
-    """compare_mode checkpoint with a ReBeL value network: compare_episodes
-    complete hands per policy against the searching opponent."""
-    from bluffjax.examples.run_utils import read_results
-
-    mod = _module(name)
-    rebel_path = tiny_rebel_checkpoint(
-        name.split("_")[0], tmp_path / "rebel" / "full" / "value_net_0.msgpack"
-    )
-    config = tiny_config(
-        name, tmp_path, num_update_steps=1, compare_mode="checkpoint",
-        compare_network_type="rebel", compare_with=rebel_path, compare_episodes=3,
-        compare_solve_chunk=2,
-    )
-    records = spy_play_hands(mod, monkeypatch)
-    run_dir, _ = run(mod, config, monkeypatch, seeds=1)
-    (row,) = read_results(run_dir)
-    assert {k for k in row if "_vs_" in k or k.startswith("eval_")} == eval_names("baseline")
-    assert len(records) == 2
-    check_eval_hands(records, 3)
-    check_eval_rows([row], records, "baseline", 3)
 
 
 # =============================================================================
@@ -503,7 +253,7 @@ def rebel_config(game_name, save_dir):
     return config
 
 
-@pytest.mark.parametrize("game_name", ["hul", "hunl"])
+@pytest.mark.parametrize("game_name", ["hul", pytest.param("hunl", marks=pytest.mark.slow)])
 def test_rebel_run_log_metrics_and_checkpoints(game_name, monkeypatch, tmp_path):
     import re
 
@@ -581,20 +331,15 @@ def test_rebel_run_log_metrics_and_checkpoints(game_name, monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("name", ["hul_pqn_nfsp", "hunl_ppo_nfsp"])
-def test_eval_nfsp_reads_the_run_directory(name, monkeypatch, tmp_path):
+def test_eval_nfsp_reads_the_run_directory(name, tmp_path):
     """holdem_rebel/eval_nfsp.py plays the average policies of half/ or
     full/ against a ReBeL value network file with its metadata."""
     import json
 
     from bluffjax.examples.holdem_rebel import eval_nfsp
 
-    mod = _module(name)
-    config = tiny_config(name, tmp_path, num_update_steps=2, compare=False)
-    run_dir, full = run(mod, config, monkeypatch)
-    mod.save_checkpoints(
-        run_dir, 2, full.half,
-        mod.Checkpoint(full.avg_train_state.params, full.br_train_state.params),
-    )
+    config = tiny_config(name, tmp_path, num_timesteps=2 * 8 * 6, compare=False)
+    run_dir = run(name, config)
     rebel_path = tiny_rebel_checkpoint(
         name.split("_")[0], tmp_path / "rebel" / "full" / "value_net_0.msgpack"
     )

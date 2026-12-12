@@ -118,11 +118,10 @@ import wandb
 from bluffjax import make
 from bluffjax.environments.goofspiel.goofspiel import GoofspielState
 from bluffjax.examples.goofspiel import goofspiel_dice as D
-from bluffjax.examples.parallel_nfsp_common import (
+from bluffjax.examples.eval_common import (
     eval_metrics,
     evaluate_goofspiel,
     log_update,
-    per_agent_gae,
     print_final_evals,
     print_final_exact,
     sample_logits,
@@ -134,6 +133,7 @@ from bluffjax.examples.run_utils import (
     make_run_dir,
     save_seed_params,
 )
+from bluffjax.examples.selfplay_common import per_agent_gae
 from bluffjax.metrics import Counts, make_metrics, masked_totals, prefixed
 from bluffjax.networks.mlp import ActorCriticDiscreteMLP
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE

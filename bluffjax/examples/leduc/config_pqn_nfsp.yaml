@@ -1,52 +1,69 @@
+# PQN-NFSP for Leduc Hold'em (leduc_pqn_nfsp.py).
+# The method's settings are the same in every game; only the env differs.
 # 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
 # the half/ checkpoint is after 762 updates (~5e7 samples)
-num_timesteps: 1e9  # best 1e9 Leduc run of the 31 Oct push (C5c: 0.0534 ± 0.0105)
+num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
-num_minibatches: 32  # more, smaller Q updates: the main improvement
+num_minibatches: 32
 
-# PQN BR params (Q-network trained on all decisions, see the script docstring)
+# Best response (PQN), trained on every decision (the trace cut at the
+# average policy's)
 lr: 2.5e-4
-anneal_lr: true  # best-response lr decays linearly to lr_final_frac x lr
-lr_final_frac: 0.1  # with anneal_lr: decay linearly to lr * lr_final_frac
-start_e: 0.06  # NFSP paper's epsilon
+lr_final_frac: 0.1  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
+optimizer: radam  # adam or radam
+start_e: 0.06  # the NFSP paper's epsilon
 end_e: 0.0
-exploration_fraction: 1.0  # epsilon decays linearly over the whole run
+exploration_fraction: 1.0  # epsilon decays linearly over this share of the run
 q_lambda: 0.65
-max_grad_norm: 10  # as purejaxql
-br_optimizer: radam  # as purejaxql
-
-# Shared
+max_grad_norm: 10.0
 gamma: 1.0  # undiscounted, as in the NFSP paper
-fc_dim_size: 128
+fc_dim_size: 128  # both networks
 
-# NFSP params
-anticipatory_eta: 0.1  # prob. a player follows the BR for a whole hand
+# NFSP
+# br_mode_scheme anticipatory: every player follows the BR for a whole game
+# with probability anticipatory_eta, else the average policy; learner_seat:
+# one player per game, drawn uniformly, follows the BR
+br_mode_scheme: anticipatory
+anticipatory_eta: 0.1
 sl_reservoir_capacity: 2000000  # Algorithm R sample of all BR decisions
 sl_batch_size: 256
 sl_num_steps_per_update: 512  # 2 SL samples per env step, as in NFSP/OpenSpiel
-sl_lr: 3e-4
+sl_lr: 3.0e-4
+sl_lr_final_frac: 1.0  # linear decay to sl_lr * sl_lr_final_frac over all SL steps
+sl_max_grad_norm: 10.0
+# reservoir target of a BR decision: sampled (the action played), greedy (the
+# argmax of the BR's Q-values) or sharpened (a sample of softmax(Q /
+# sl_target_temperature)); the BR always plays its epsilon-greedy action
+sl_target: sampled
+sl_target_temperature: 0.1
 
-# Exact evaluation of the average policy and the greedy BR, every eval_interval
-# updates and after the last one: exploitability, value against random (the
-# exact expected return per hand against uniformly random play, averaged over
-# both seats) and the game metrics (game/, game_br/;
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [1e-4, 2.5e-4], anticipatory_eta: [0.1, 0.2]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1, else float32
+
+# Exact evaluation of the average policy (and the BR's exploitability), every
+# exact_eval_interval updates and after the last one: exploitability, value
+# against random (the exact expected return per hand against uniformly random
+# play, averaged over both seats) and the game metrics (game/;
 # bluffjax/metrics/leduc_holdem.py)
-eval_interval: 3815  # exact evaluations at 0, 25, 50, 75 and 100% of training
-# log_br_gap: at each exact evaluation also log the exact quality of the greedy
-# BR (br_value_vs_*, greedy_value_vs_*, br_gap_vs_* against the average policy
-# and the per-hand NFSP mixture; bluffjax/utils/game_utils/leduc_br_gap.py)
+exact_eval_interval: 10  # updates between exact evaluations (and after the last; 0: none)
+# log_br_gap: at every exact evaluation also log the exact quality of the BR
+# against the average policy and the per-hand NFSP mixture (br_value_vs_*,
+# learned_value_vs_*, br_gap_vs_*; bluffjax/utils/game_utils/leduc_br_gap.py)
 log_br_gap: true
-# Evaluation against random (*_vs_random metrics): each policy plays
-# compare_episodes complete hands against uniformly random legal play, its
-# position alternating between first and second to act, every compare_interval
-# updates and after the last one
+# Evaluation against random (*_vs_random metrics): the average policy (and the
+# BR, *_br_vs_random) plays compare_episodes complete hands against uniformly
+# random legal play, its position alternating between first and second to act,
+# every compare_interval updates and after the last one
 compare: true  # false: no evaluation against random
 compare_episodes: 10  # complete hands against random, for each policy
 compare_interval: 1  # updates between evaluations (and after the last)
 
-# Env / logging
 env_name: leduc_poker
 seed: 0
 num_seeds: 5
@@ -57,9 +74,9 @@ project: bluffjax
 job_type: leduc_pqn_nfsp
 wandb: false
 
-# run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml, results.jsonl
-# and the average-policy and BR networks after half and all of the updates
-# (half/, full/; see the script docstring)
+# run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml,
+# results.jsonl and the average policy and the BR after half and all of the
+# updates (half/, full/; see bluffjax/examples/nfsp_common.py)
 save_checkpoints: true
 save_dir: ${repo_root:}/checkpoints/leduc
 

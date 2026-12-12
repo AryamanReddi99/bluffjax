@@ -124,41 +124,39 @@ def test_env_steps_after_past_int32():
 
 
 def test_shared_log_update_uses_host_env_steps():
-    from bluffjax.examples import parallel_nfsp_common
-    from bluffjax.examples.bluff import bluff_nfsp_common
+    from bluffjax.examples import eval_common
 
     cfg = {"num_envs": 1024, "num_steps_per_env_per_update": 64}
     update = 45775  # 45776 * 65536 = 3.0e9 env steps
     wrapped = np.int32(np.int64((update + 1) * 65536) - 2**32)  # the device value
     assert wrapped < 0
-    for module in (parallel_nfsp_common, bluff_nfsp_common):
-        logged, evals = [], {}
+    logged, evals = [], {}
 
-        class Log:
-            def log(self, metrics, seed):
-                logged.append(metrics)
+    class Log:
+        def log(self, metrics, seed):
+            logged.append(metrics)
 
-        module.log_update(
-            Log(),
-            evals,
-            0,
-            {
-                "update_step": np.int32(update),
-                "env_steps": wrapped,
-                "evaluated": np.bool_(True),
-                **{
-                    f"{k}_x_vs_y": np.float32(0.25)
-                    for k in (
-                        "win_rate",
-                        "loss_rate",
-                        "draw_rate",
-                        "win_rate_decided",
-                        "avg_return",
-                        "avg_episode_length",
-                    )
-                },
+    eval_common.log_update(
+        Log(),
+        evals,
+        0,
+        {
+            "update_step": np.int32(update),
+            "env_steps": wrapped,
+            "evaluated": np.bool_(True),
+            **{
+                f"{k}_x_vs_y": np.float32(0.25)
+                for k in (
+                    "win_rate",
+                    "loss_rate",
+                    "draw_rate",
+                    "win_rate_decided",
+                    "avg_return",
+                    "avg_episode_length",
+                )
             },
-            cfg,
-        )
-        assert logged[0]["env_steps"] == 45776 * 65536 > 2**31
-        assert evals[0][0][0] == 45776 * 65536
+        },
+        cfg,
+    )
+    assert logged[0]["env_steps"] == 45776 * 65536 > 2**31
+    assert evals[0][0][0] == 45776 * 65536

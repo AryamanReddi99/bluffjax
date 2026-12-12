@@ -1,8 +1,8 @@
 """
-Sampled evaluation against uniformly random legal play, shared by the Kuhn
-Poker and Leduc Hold'em training scripts (bluffjax/examples/kuhn,
-bluffjax/examples/leduc), next to their exact evaluation (exploitability and
-value_vs_random of bluffjax.utils.game_utils.{kuhn,leduc}_exploitability).
+Sampled evaluation against uniformly random legal play of Kuhn Poker and
+Leduc Hold'em (selfplay_common.kuhn_game and leduc_game), next to their exact
+evaluation (exploitability and value_vs_random of
+bluffjax.utils.game_utils.{kuhn,leduc}_exploitability).
 
 vs_random_metrics(env, policies, num_games, rng) plays, for every policy,
 num_games complete hands (each played with env.step_env, without auto-reset,
@@ -13,8 +13,7 @@ rotates: in hand g it acts first if (offset + g) % 2 == 0 and second otherwise,
 from a random offset, i.e. it alternates between the two positions and, with
 an even num_games, plays each in exactly half of the hands (its env seat is
 (start_player_idx + position) % 2). Per policy `name` it returns, as
-parallel_nfsp_common.eval_metrics does for the other games (name vs_random
-for the scripts' output policy, br_vs_random for NFSP's best response):
+eval_common.eval_metrics does for the other games:
     win_rate_{name}             share of hands with a positive return
     loss_rate_{name}            share of hands with a negative return
     draw_rate_{name}            share of hands with return 0 (a Leduc split pot)
@@ -22,11 +21,10 @@ for the scripts' output policy, br_vs_random for NFSP's best response):
     avg_return_{name}           mean return per hand, chips (env units)
     avg_episode_length_{name}   mean env steps per hand
 The expectation of avg_return_{name} is the exact value_vs_random of the
-policy's table. The scripts call it every compare_interval updates and after
-the last update (maybe_vs_random_metrics), with the key eval_key(rng), a
-stream that no split of rng reaches, so the evaluation doesn't change
-training (a run with compare=false draws the same random numbers and trains
-the same networks).
+policy's table. The trainers evaluate with the key eval_key(rng), a stream
+that no split of rng reaches, so the evaluation doesn't change training (a
+run with compare=false draws the same random numbers and trains the same
+networks).
 """
 
 from typing import Any, Callable, NamedTuple
@@ -36,10 +34,9 @@ from jax import lax
 import jax.numpy as jnp
 
 from bluffjax.environments.env import AECEnv
-from bluffjax.examples.parallel_nfsp_common import (
+from bluffjax.examples.eval_common import (
     EvalResult,
     eval_metrics,
-    sample_logits,
     sample_random_legal,
 )
 from bluffjax.utils.typing import BoolArray, FloatArray, IntArray, PRNGKeyArray
@@ -55,30 +52,6 @@ EVAL_STREAM = 0x5EED_E7A1
 def eval_key(rng: PRNGKeyArray) -> PRNGKeyArray:
     """The evaluation's key, independent of every split of rng."""
     return jax.random.fold_in(rng, EVAL_STREAM)
-
-
-def softmax_policy(apply_fn: Callable) -> Policy:
-    """Samples from softmax(logits) over the legal actions, the policy whose
-    table policy_array_from_network gives. apply_fn(params, obs) returns the
-    logits or (logits, value)."""
-
-    def act(params, obs, action_mask, rng):
-        out = apply_fn(params, obs)
-        logits = out[0] if isinstance(out, tuple) else out
-        return sample_logits(logits, action_mask, rng)
-
-    return act
-
-
-def greedy_policy(apply_fn: Callable) -> Policy:
-    """argmax of the Q-values over the legal actions, ties to the first one,
-    the policy whose table policy_array_from_qnetwork gives."""
-
-    def act(params, obs, action_mask, rng):
-        q_vals = apply_fn(params, obs)
-        return jnp.argmax(jnp.where(action_mask, q_vals, -jnp.inf), axis=-1)
-
-    return act
 
 
 def random_policy(params, obs, action_mask, rng) -> IntArray:
@@ -195,38 +168,3 @@ def vs_random_metrics(
         result = evaluate_vs_random(env, act, params, num_games, key)
         metrics.update(eval_metrics(name, result))
     return metrics
-
-
-def maybe_vs_random_metrics(
-    env: AECEnv,
-    policies: dict[str, tuple[Policy, Any]],
-    num_games: int,
-    rng: PRNGKeyArray,
-    due: BoolArray,
-) -> dict[str, FloatArray]:
-    """vs_random_metrics if due, zeros of the same shapes otherwise (lax.cond,
-    so the games are only played when due)."""
-
-    def run():
-        return vs_random_metrics(env, policies, num_games, rng)
-
-    shapes = jax.eval_shape(run)
-    return lax.cond(
-        due,
-        run,
-        lambda: jax.tree_util.tree_map(lambda s: jnp.zeros(s.shape, s.dtype), shapes),
-    )
-
-
-def is_sampled_metric(key: str) -> bool:
-    """Whether a logged key is one of vs_random_metrics' (names *_vs_random;
-    the exact value_*vs_random keys are not)."""
-    return key.endswith("_vs_random") and not key.startswith("value_")
-
-
-def format_returns(evals: dict[str, float]) -> str:
-    """'<name> +x.xxx, ...' of the avg_return_<name> entries of evals."""
-    prefix = "avg_return_"
-    return ", ".join(
-        f"{k[len(prefix):]} {v:+.3f}" for k, v in evals.items() if k.startswith(prefix)
-    )

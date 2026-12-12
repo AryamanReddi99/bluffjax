@@ -105,7 +105,8 @@ seat `j` is the player `j` places after it, seat 0 is itself):
 - `[0, 52)`: own cards (multi-hot; card id = `13 * suit + r`, with
   `r = 0` for the ace and `r = rank - 1` for 2 to king).
 - `52`: own chips in the pot; `53`: the highest chips in the pot of any
-  player (raw chips).
+  player (both divided by the starting stack `init_chips`, so in [0, 1];
+  rewards stay in chips).
 - `[54, 57)`: stage one-hot.
 - `57 + 6 * j + c`: seat `j` drew `c` cards (`c = 0` to 5); all 0 for a seat
   that hasn't drawn (yet, or because it folded).

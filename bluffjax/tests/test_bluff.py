@@ -1,4 +1,4 @@
-"""Checks for the Bluff environment and the Bluff NFSP training code.
+"""Checks for the Bluff environment and the Bluff training code.
 
 - crafted claims: the terminal zero-sum reward, caught lies and truthful claims, free leads,
   truncation, the observation during card selection and public information;
@@ -7,9 +7,10 @@
   rewards;
 - seat rotation: shifting every per-player field by k seats shifts the next
   state and the rewards by k and leaves the observation unchanged;
-- the NFSP targets (per-player GAE and Q(lambda)) against a brute-force
-  per-player reference, the reservoir against Algorithm R, the per-game policy
-  mixing, checkpoint loading and the evaluation's win/loss/draw accounting.
+- the training targets (selfplay_common.per_player_gae and
+  per_player_q_lambda_targets) against a brute-force per-player reference,
+  strict checkpoint loading (run_utils.load_params) and the evaluation's
+  win/loss/draw accounting (selfplay_common.bluff_game).
 """
 
 import numpy as np
@@ -716,18 +717,18 @@ def test_seat_rotation_equivariance(games, name):
 
 
 # =============================================================================
-# NFSP training code
+# Training code
 # =============================================================================
 
 
 @pytest.fixture(scope="module")
-def nfsp():
-    """The training scripts need the `baselines` extra (distrax, optax, hydra)."""
+def sc():
+    """The training code needs the `baselines` extra (distrax, optax, hydra)."""
     for module in ("distrax", "optax", "hydra"):
         pytest.importorskip(module)
-    from bluffjax.examples.bluff import bluff_nfsp_common, bluff_ppo_nfsp, bluff_pqn_nfsp
+    from bluffjax.examples import selfplay_common
 
-    return bluff_nfsp_common, bluff_ppo_nfsp, bluff_pqn_nfsp
+    return selfplay_common
 
 
 def training_rollout(env, num_envs, num_steps, seed):
@@ -755,6 +756,12 @@ def training_rollout(env, num_envs, num_steps, seed):
         return reward, done, truncated, player, last.current_player_idx
 
     return [np.asarray(x) for x in run(jax.random.PRNGKey(seed))]
+
+
+def per_seat(truncated, num_agents):
+    """(T, N) game cut-offs as the (T, N, P) truncation flags of every player."""
+    truncated = np.asarray(truncated)
+    return jnp.asarray(np.broadcast_to(truncated[..., None], truncated.shape + (num_agents,)))
 
 
 def _decision_end(dones, truncated, players, last_player, t, n):
@@ -838,8 +845,8 @@ def rollouts():
     return out
 
 
-def test_per_player_gae_matches_brute_force(nfsp, rollouts):
-    per_player_gae = nfsp[1].per_player_gae
+def test_per_player_gae_matches_brute_force(sc, rollouts):
+    per_player_gae = sc.per_player_gae
     rng = np.random.default_rng(0)
     checked = 0
     for reward, done, truncated, player, last_player in rollouts:
@@ -854,7 +861,7 @@ def test_per_player_gae_matches_brute_force(nfsp, rollouts):
             last_value = rng.normal(size=N).astype(np.float32)
             adv, targets, valid = per_player_gae(
                 jnp.asarray(values), jnp.asarray(reward), jnp.asarray(done),
-                jnp.asarray(truncated), jnp.asarray(player), jnp.asarray(last_value),
+                per_seat(truncated, reward.shape[-1]), jnp.asarray(player), jnp.asarray(last_value),
                 jnp.asarray(last_player), gamma, lam,
             )
             ref_adv, ref_valid = brute_force_gae(
@@ -873,7 +880,7 @@ def test_per_player_gae_matches_brute_force(nfsp, rollouts):
     assert checked > 5000
 
 
-def test_per_player_gae_crafted(nfsp):
+def test_per_player_gae_crafted(sc):
     """Two players, one env: a caught lie and a truncation.
 
     Steps (player: action, reward vector):
@@ -886,9 +893,10 @@ def test_per_player_gae_crafted(nfsp):
     truncated = dones.copy()
     players = np.array([[0], [0], [0], [1], [1], [0], [0]])
     values = np.arange(1, 8, dtype=np.float32)[:, None]
-    per_player_gae = nfsp[1].per_player_gae
+    per_player_gae = sc.per_player_gae
     adv, targets, valid = per_player_gae(
-        values, rewards, dones, truncated, players, jnp.array([10.0]), jnp.array([0]), 1.0, 1.0
+        values, rewards, dones, per_seat(truncated, 2), players, jnp.array([10.0]), jnp.array([0]),
+        1.0, 1.0,
     )
     adv, targets, valid = map(np.asarray, (adv, targets, valid))
     # p0's card at step 2 is its last decision of the truncated game: its
@@ -904,15 +912,15 @@ def test_per_player_gae_crafted(nfsp):
     # The same game ending (not truncated) with p1's win bonus at step 4:
     rewards[4, 0] = [0.0, 11.0]
     adv, targets, valid = per_player_gae(
-        values, rewards, dones, np.zeros_like(dones), players, jnp.array([10.0]),
+        values, rewards, dones, per_seat(np.zeros_like(dones), 2), players, jnp.array([10.0]),
         jnp.array([0]), 1.0, 1.0,
     )
     np.testing.assert_array_equal(np.asarray(valid)[:, 0], [1, 1, 1, 1, 1, 1, 1])
     np.testing.assert_array_equal(np.asarray(targets)[:5, 0], [-5.0, -5.0, -5.0, 12.0, 11.0])
 
 
-def test_per_player_q_lambda_matches_brute_force(nfsp, rollouts):
-    per_player_q_lambda_targets = nfsp[2].per_player_q_lambda_targets
+def test_per_player_q_lambda_matches_brute_force(sc, rollouts):
+    per_player_q_lambda_targets = sc.per_player_q_lambda_targets
     rng = np.random.default_rng(1)
     for reward, done, truncated, player, last_player in rollouts:
         T, N = done.shape
@@ -924,7 +932,7 @@ def test_per_player_q_lambda_matches_brute_force(nfsp, rollouts):
             last_q = rng.normal(size=N).astype(np.float32)
             targets, valid = per_player_q_lambda_targets(
                 jnp.asarray(q_max), jnp.asarray(reward), jnp.asarray(done),
-                jnp.asarray(truncated), jnp.asarray(player), jnp.asarray(traces),
+                per_seat(truncated, reward.shape[-1]), jnp.asarray(player), jnp.asarray(traces),
                 jnp.asarray(last_q), jnp.asarray(last_player), gamma,
             )
             ref_t, ref_v = brute_force_q_lambda(
@@ -934,9 +942,9 @@ def test_per_player_q_lambda_matches_brute_force(nfsp, rollouts):
             np.testing.assert_allclose(np.asarray(targets), ref_t, rtol=0, atol=atol)
 
 
-def test_per_player_q_lambda_crafted(nfsp):
+def test_per_player_q_lambda_crafted(sc):
     """p0 acts three times in a row (rank, size, card) and is caught lying."""
-    per_player_q_lambda_targets = nfsp[2].per_player_q_lambda_targets
+    per_player_q_lambda_targets = sc.per_player_q_lambda_targets
     rewards = np.zeros((4, 1, 2), np.float32)
     rewards[3, 0] = [-5.0, 1.0]
     dones = np.array([[0], [0], [0], [0]], bool)
@@ -945,7 +953,8 @@ def test_per_player_q_lambda_crafted(nfsp):
     traces = np.full((4, 1), 0.5, np.float32)
     # after step 3 p1 (the challenge winner) leads: cut-off value 7 for p1
     targets, valid = per_player_q_lambda_targets(
-        q_max, rewards, dones, dones, players, traces, jnp.array([7.0]), jnp.array([1]), 1.0
+        q_max, rewards, dones, per_seat(dones, 2), players, traces, jnp.array([7.0]), jnp.array([1]),
+        1.0,
     )
     targets, valid = np.asarray(targets), np.asarray(valid)
     # p0's last decision (step 2) is unknown at the cut-off: p0 doesn't act
@@ -957,74 +966,10 @@ def test_per_player_q_lambda_crafted(nfsp):
     assert targets[3, 0] == 1.0 + 7.0
 
 
-def test_reservoir_matches_algorithm_r(nfsp):
-    common = nfsp[0]
-    capacity, dim = 50, 3
-    buffer = common.init_sl_buffer(capacity, dim, 4)
-    ref = np.zeros((capacity, dim), np.float32)
-    seen = 0
-    rng = np.random.default_rng(0)
-    key = jax.random.PRNGKey(3)
-    append = jax.jit(common.reservoir_append)
-    size = 32
-    for batch in range(12):
-        obs = rng.normal(size=(size, dim)).astype(np.float32)
-        valid = rng.random(size) < rng.uniform(0.1, 0.9)
-        key, k = jax.random.split(key)
-        buffer = append(
-            buffer, jnp.asarray(obs), jnp.ones((size, 4), bool),
-            jnp.arange(size, dtype=jnp.int32), jnp.asarray(valid), k,
-        )
-        # Algorithm R with the same draws j ~ U{0..k} for the k-th valid item
-        v = valid.astype(np.int32)
-        k_items = seen + np.cumsum(v) - v
-        j = np.asarray(jax.random.randint(k, (size,), 0, jnp.asarray(k_items) + 1, dtype=jnp.int32))
-        for i in range(size):
-            if not valid[i]:
-                continue
-            if seen < capacity:
-                ref[seen] = obs[i]
-            elif j[i] < capacity:
-                ref[j[i]] = obs[i]
-            seen += 1
-        assert int(buffer.seen) == seen and int(buffer.size) == min(seen, capacity)
-        np.testing.assert_array_equal(np.asarray(buffer.obs), ref)
-    assert seen > 3 * capacity
-
-
-def test_policy_mixing_is_drawn_once_per_game(nfsp):
-    common = nfsp[0]
-    env = make("bluff", num_agents=3, horizon=40)
-    num_envs, num_steps, eta = 64, 400, 0.3
-
-    @jax.jit
-    def run(key):
-        k_reset, k_mode, k_play = jax.random.split(key, 3)
-        state, _ = jax.vmap(env.reset)(jax.random.split(k_reset, num_envs))
-        mode = jax.random.bernoulli(k_mode, eta, (num_envs, 3))
-
-        def one(carry, k):
-            s, mode = carry
-            k_a, k_s, k_m = jax.random.split(k, 3)
-            mask = jax.vmap(env.get_avail_actions)(s)
-            a = jax.random.categorical(k_a, jnp.where(mask, 0.0, -jnp.inf), axis=-1)
-            ns, _, _, _, done, _ = jax.vmap(env.step)(jax.random.split(k_s, num_envs), s, a)
-            return (ns, common.draw_br_mode(k_m, mode, done, eta)), (mode, done)
-
-        _, (modes, dones) = jax.lax.scan(one, (state, mode), jax.random.split(k_play, num_steps))
-        return modes, dones
-
-    modes, dones = map(np.asarray, run(KEY))
-    changed = (modes[1:] != modes[:-1]).any(-1)
-    assert not (changed & ~dones[:-1]).any()  # only after a game ends
-    new_games = modes[1:][dones[:-1]]
-    assert len(new_games) > 500
-    assert abs(new_games.mean() - eta) < 5 * np.sqrt(eta * (1 - eta) / new_games.size)
-
-
-def test_load_params_is_strict(nfsp, tmp_path):
-    common = nfsp[0]
+def test_load_params_is_strict(sc, tmp_path):
     from flax import serialization
+
+    from bluffjax.examples.run_utils import load_params
     from bluffjax.networks.mlp import ActorDiscreteMLP, QNetworkDiscreteMLP
 
     obs = jnp.zeros((378,))
@@ -1032,37 +977,52 @@ def test_load_params_is_strict(nfsp, tmp_path):
     qnet = QNetworkDiscreteMLP(action_dim=13, hidden_dim=16).init(KEY, obs)
     path = tmp_path / "actor.msgpack"
     path.write_bytes(serialization.to_bytes(actor))
-    loaded = common.load_params(str(path), ActorDiscreteMLP(13, 16).init(jax.random.PRNGKey(1), obs))
+    loaded = load_params(str(path), ActorDiscreteMLP(13, 16).init(jax.random.PRNGKey(1), obs))
     jax.tree_util.tree_map(np.testing.assert_array_equal, loaded, actor)
     qpath = tmp_path / "q.msgpack"
     qpath.write_bytes(serialization.to_bytes(qnet))
     with pytest.raises(ValueError):  # extra LayerNorm parameters
-        common.load_params(str(qpath), actor)
+        load_params(str(qpath), actor)
     with pytest.raises(ValueError):  # hidden size
-        common.load_params(str(path), ActorDiscreteMLP(13, 32).init(KEY, obs))
+        load_params(str(path), ActorDiscreteMLP(13, 32).init(KEY, obs))
     with pytest.raises(FileNotFoundError):
-        common.load_params(str(tmp_path / "missing.msgpack"), actor)
+        load_params(str(tmp_path / "missing.msgpack"), actor)
 
 
-@pytest.mark.parametrize("horizon", [30, 4000])
-def test_evaluation_counts_wins_losses_and_draws(nfsp, horizon):
-    common = nfsp[0]
-    env = make("bluff", num_agents=2, horizon=horizon)
+@pytest.mark.parametrize("num_agents, horizon", [(2, 30), (2, 4000), (3, 4000)])
+def test_evaluation_counts_wins_losses_and_draws(sc, num_agents, horizon):
+    """bluff_game's evaluation: one learner seat rotating over all
+    num_agents seats; a win is emptying the hand first, a loss another
+    player doing so, a draw a game cut off at the horizon."""
+    game = sc.bluff_game({"env_kwargs": {"num_agents": num_agents, "horizon": horizon}})
+    env, n = game.env, 96
 
-    def random_policy(params, obs, mask, rng):
-        return common.sample_random_legal(mask, rng)
+    def sides(rng, states):
+        return sc.rotating_seats(rng, states.current_player_idx.shape[0], num_agents)
 
-    result = jax.jit(
-        lambda key: common.play_games(env, random_policy, None, random_policy, None, 64, key)
+    games = jax.jit(
+        lambda key: sc.play_seat_games(
+            env, sc._act_random, None, sc._act_random, None, sides, n, key
+        )
     )(KEY)
+    result = games.result()
     win, loss, draw = map(np.asarray, (result.win, result.loss, result.draw))
-    np.testing.assert_array_equal(win + loss + draw, np.ones(64))
+    np.testing.assert_array_equal(win + loss + draw, np.ones(n))
     assert (np.asarray(result.length) <= horizon).all()
+    seat = np.asarray(games.seats).argmax(-1)
+    np.testing.assert_array_equal(seat, (seat[0] + np.arange(n)) % num_agents)
+    returns = np.asarray(games.returns)
+    np.testing.assert_allclose(np.asarray(result.ret), returns[np.arange(n), seat])
     if horizon == 30:  # no random game ends this fast: all draws, not losses
         assert draw.all()
     else:
-        assert draw.sum() <= 2 and 10 < win.sum() < 54
-    metrics = common.eval_metrics("x", result)
-    assert float(metrics["win_rate_x"]) + float(metrics["loss_rate_x"]) + float(
-        metrics["draw_rate_x"]
+        # one winner (+1), every other player -1 / (num_agents - 1)
+        decided = draw == 0
+        assert decided.sum() >= n - 2
+        np.testing.assert_allclose(returns[decided].max(-1), 1.0)
+        np.testing.assert_allclose(returns[decided].sum(-1), 0.0, atol=1e-6)
+        assert n / num_agents / 3 < win.sum() < 2 * n / num_agents
+    metrics = jax.jit(lambda key: game.vs_random(sc._act_random, None, 64, key))(KEY)
+    assert float(metrics["win_rate_vs_random"]) + float(metrics["loss_rate_vs_random"]) + float(
+        metrics["draw_rate_vs_random"]
     ) == pytest.approx(1.0)

@@ -146,7 +146,10 @@ class NoLimit:
     sized_raises = (1, 2, 3)  # actions whose universal_poker action is a raise-to
 
     def check_obs(self, obs, betting, os_spent, seat):
-        assert obs[52] == os_spent[seat] and obs[53] == max(os_spent), os_spent
+        np.testing.assert_allclose(
+            obs[52:54], [os_spent[seat] / STACK, max(os_spent) / STACK], rtol=1e-6,
+            err_msg=str(os_spent),
+        )
         raises = [b.count("r") for b in betting] + [0] * (4 - len(betting))
         for r in range(4):
             onehot = obs[54 + 5 * r : 59 + 5 * r]

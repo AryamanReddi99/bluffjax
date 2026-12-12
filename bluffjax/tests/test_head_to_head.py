@@ -36,7 +36,7 @@ from bluffjax.examples.head_to_head import exact as X
 from bluffjax.examples.head_to_head import participants as P
 from bluffjax.examples.run_utils import save_params
 from bluffjax.examples.rnad_common import RNaDNetwork
-from bluffjax.networks.mlp import QNetworkDiscreteMLP
+from bluffjax.networks.mlp import ActorDiscreteMLP, QNetworkDiscreteMLP
 from bluffjax.utils.game_utils import kuhn_exploitability as KE
 
 ENV_KWARGS = {
@@ -204,6 +204,11 @@ def _base_config(game, job):
     }
 
 
+def nfsp_network(config, env):
+    """The average policy of both NFSP methods (nfsp_common.py)."""
+    return ActorDiscreteMLP(action_dim=P.num_actions(env), hidden_dim=config["fc_dim_size"])
+
+
 def write_fake_run(root, game, method, seed=0, **overrides):
     """A run directory of `method` with random-initialised networks at both
     stages, as its training script saves them."""
@@ -214,8 +219,8 @@ def write_fake_run(root, game, method, seed=0, **overrides):
     os.makedirs(run_dir)
     OmegaConf.save(OmegaConf.create(config), os.path.join(run_dir, "config.yaml"))
     name, network = {
-        "PPO-NFSP": ("avg_policy", lambda: P._nfsp_network(P.ActorCriticDiscreteMLP, config, env)),
-        "PQN-NFSP": ("avg_policy", lambda: P._nfsp_network(P.ActorDiscreteMLP, config, env)),
+        "PPO-NFSP": ("avg_policy", lambda: nfsp_network(config, env)),
+        "PQN-NFSP": ("avg_policy", lambda: nfsp_network(config, env)),
         "PPO": ("policy", lambda: P.PPO(config, env).network),
         "PQN": ("q_network", lambda: P.PQN(config, env).network),
         "MMD": ("policy", lambda: P.MMD(config, env).network),

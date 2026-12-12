@@ -1,29 +1,41 @@
 """Exact best-response quality of Leduc NFSP (bluffjax/utils/game_utils/
-leduc_br_gap.py) and the PQN-NFSP options that use it:
+leduc_br_gap.py) and NFSP's log_br_gap (bluffjax/examples/nfsp_common.py):
 
 - hand_mixture is the behaviour strategy of the per-hand mixture: against any
   fixed policy its value equals (1 - eta) * value vs avg + eta * value vs BR
   (values are linear in realization plans), and it reduces to avg / br at
   eta = 0 / 1 on the infosets those policies reach;
-- an exact best-response table has gap 0, a uniform table a positive gap, and
-  the exact BR value against the average policy is its exploitability;
-- a short PQN-NFSP run with log_br_gap and br_optimizer=radam logs the gap
-  metrics at exactly the evaluation points, consistent with the logged
-  exploitability, and radam changes the Q-network but not the default path;
-- env_steps is counted on the host, without the int32 wrap past 2**31;
-- lr_final_frac: with anneal_lr the logged BR lr follows the linear decay to
-  lr * lr_final_frac, and the default 0 is the earlier schedule.
+- an exact best-response table has gap 0 (also against the mixture at
+  eta = 0, where it is the average policy), a softened one a positive gap,
+  a uniform table a positive gap, and the exact BR value against the average
+  policy is its exploitability;
+- a short Leduc PPO-NFSP and PQN-NFSP run with log_br_gap logs the gap
+  metrics at exactly the exact-evaluation updates, br_value_vs_avg equal to
+  the logged exploitability and learned_value_vs_avg to the value of the
+  checkpointed BR's table against the checkpointed average policy;
+- log_br_gap is refused without an exact best-response gap (Kuhn) and with
+  br_mode_scheme learner_seat.
 """
+
+import os
 
 import numpy as np
 import jax
 import jax.numpy as jnp
 import pytest
+from omegaconf import OmegaConf
 
-from bluffjax.examples.leduc import leduc_pqn_nfsp
-from bluffjax.examples.run_utils import ResultsLog, read_results
+from bluffjax.examples import selfplay_common
+from bluffjax.examples.nfsp_common import PPONFSP, PQNNFSP
+from bluffjax.examples.run_utils import load_params, read_results
+from bluffjax.networks.mlp import (
+    ActorCriticDiscreteMLP,
+    ActorDiscreteMLP,
+    QNetworkDiscreteMLP,
+)
 from bluffjax.utils.game_utils import leduc_exploitability as L
 from bluffjax.utils.game_utils.leduc_br_gap import br_gap_metrics, hand_mixture
+from bluffjax.utils.paths import register_resolvers
 
 LEGAL = L._infoset_inputs(L._INFOSET_LIST)[1]
 
@@ -84,7 +96,7 @@ def test_br_gap_metrics():
         L.exploitability_from_policy_array(avg, L._KEY_TO_IDX), abs=1e-10
     )
     assert m["br_gap_vs_avg"] == pytest.approx(0.0, abs=1e-10)
-    assert m["greedy_value_vs_avg"] == pytest.approx(m["br_value_vs_avg"], abs=1e-10)
+    assert m["learned_value_vs_avg"] == pytest.approx(m["br_value_vs_avg"], abs=1e-10)
     assert m["br_gap_vs_mix"] >= -1e-10
     uniform = LEGAL / LEGAL.sum(1, keepdims=True)
     m_u = br_gap_metrics(avg, uniform, 0.1)
@@ -92,69 +104,91 @@ def test_br_gap_metrics():
     assert m_u["br_value_vs_avg"] == pytest.approx(m["br_value_vs_avg"], abs=1e-10)
 
 
-def _config(**kw):
-    config = dict(
-        num_timesteps=4 * 64, num_envs=8, num_steps_per_env_per_update=8,
-        num_epochs=1, num_minibatches=2, lr=1e-3, anneal_lr=True, start_e=0.06,
-        end_e=0.0, exploration_fraction=1.0, q_lambda=0.65, max_grad_norm=10.0,
-        gamma=1.0, fc_dim_size=16, anticipatory_eta=0.1, sl_reservoir_capacity=64,
-        sl_batch_size=8, sl_num_steps_per_update=2, sl_lr=1e-3, eval_interval=2,
-        compare=False, compare_episodes=2, compare_interval=1, env_kwargs={},
+def test_br_gap_metrics_soft_and_eta_zero():
+    """At eta = 0 the mixture is the average policy; softening an exact BR
+    loses value against it."""
+    avg = _random_table(6)
+    exact = _exact_br_table(avg)
+    m = br_gap_metrics(avg, exact, 0.0)
+    assert m["br_gap_vs_mix"] == pytest.approx(0.0, abs=1e-10)
+    uniform = LEGAL / LEGAL.sum(1, keepdims=True)
+    soft = br_gap_metrics(avg, 0.6 * exact + 0.4 * uniform, 0.0)
+    assert soft["br_gap_vs_avg"] > 1e-3
+    expl = L.exploitability_from_policy_array(uniform, L._KEY_TO_IDX)
+    m_u = br_gap_metrics(uniform, uniform, 0.1)  # uniform's value against itself is 0
+    assert m_u["br_gap_vs_avg"] == pytest.approx(expl, abs=1e-9)
+    assert m_u["br_gap_vs_mix"] == pytest.approx(expl, abs=1e-9)
+
+
+EXAMPLES = os.path.dirname(selfplay_common.__file__)
+GAP_KEYS = {f"{p}_vs_{o}" for p in ("br_value", "learned_value", "br_gap") for o in ("avg", "mix")}
+
+
+def _config(game, method, tmp_path, **kw):
+    register_resolvers()
+    cfg = OmegaConf.load(os.path.join(EXAMPLES, game, f"config_{method}_nfsp.yaml"))
+    del cfg["hydra"]
+    config = OmegaConf.to_container(cfg, resolve=True)
+    config.update(
+        num_seeds=1, num_timesteps=4 * 64, num_envs=8, num_steps_per_env_per_update=8,
+        num_epochs=1, num_minibatches=2, lr=1e-3, fc_dim_size=16,
+        sl_reservoir_capacity=64, sl_batch_size=8, sl_num_steps_per_update=2,
+        sl_lr=1e-3, anticipatory_eta=0.3, exact_eval_interval=2, compare=False,
+        save_checkpoints=True, save_dir=str(tmp_path), log_br_gap=True,
     )
     config.update(kw)
-    config["num_update_steps"] = 4
-    config["num_gradient_steps"] = 4 * config["num_epochs"] * config["num_minibatches"]
     return config
 
 
-def _run(monkeypatch, tmp_path, **kw):
-    log_dir = tmp_path / str(len(list(tmp_path.iterdir())))
-    log_dir.mkdir()
-    monkeypatch.setattr(leduc_pqn_nfsp, "RESULTS_LOG", ResultsLog(str(log_dir), []))
-    for log in (leduc_pqn_nfsp.EXPLOITABILITY, leduc_pqn_nfsp.VALUE_VS_RANDOM):
-        log.clear()
-    train = leduc_pqn_nfsp.make_train(_config(**kw))
-    state = jax.jit(train)(jax.random.PRNGKey(0), jnp.int32(0))
-    jax.effects_barrier()
-    return state, read_results(str(log_dir))
-
-
-def test_pqn_nfsp_options(monkeypatch, tmp_path):
-    base, rows = _run(monkeypatch, tmp_path)  # defaults: adam, no gap metrics
-    assert not any(k.startswith("br_gap") for r in rows for k in r)
-    radam, rows_r = _run(monkeypatch, tmp_path, br_optimizer="radam", log_br_gap=True)
-    adam2, _ = _run(monkeypatch, tmp_path, br_optimizer="adam")
-    leaves = lambda s: jax.tree_util.tree_leaves(s.br_train_state.params)
-    # br_optimizer=adam is the default path; radam changes the Q-network only
-    assert all(np.array_equal(a, b) for a, b in zip(leaves(base), leaves(adam2)))
-    assert any(not np.allclose(a, b) for a, b in zip(leaves(base), leaves(radam)))
-    gap_keys = {f"{p}_vs_{o}" for p in ("br_value", "greedy_value", "br_gap") for o in ("avg", "mix")}
-    for r in rows_r:
-        if r["update_step"] in (0, 2, 3):
-            assert gap_keys <= set(r)
-            assert r["br_value_vs_avg"] == pytest.approx(r["exploitability"], abs=1e-8)
-            assert r["br_gap_vs_avg"] >= -1e-9 and r["br_gap_vs_mix"] >= -1e-9
-        else:
-            assert not gap_keys & set(r)
-    with pytest.raises(ValueError):
-        leduc_pqn_nfsp.make_train(_config(br_optimizer="sgd"))
-
-
-@pytest.mark.parametrize("floor", [None, 0.0, 0.25])
-def test_pqn_nfsp_lr_floor(monkeypatch, tmp_path, floor):
-    kw = {} if floor is None else {"lr_final_frac": floor}
-    _, rows = _run(monkeypatch, tmp_path, **kw)
-    cfg = _config()
-    f = 0.0 if floor is None else floor
-    per_update = cfg["num_epochs"] * cfg["num_minibatches"]
+@pytest.mark.parametrize("method", ["ppo", "pqn"])
+def test_log_br_gap_run(tmp_path, method):
+    algorithm = PPONFSP if method == "ppo" else PQNNFSP
+    config = _config("leduc", method, tmp_path)
+    run_dir = selfplay_common.run(config, selfplay_common.leduc_game, algorithm)
+    rows = read_results(run_dir)
+    assert [r["update_step"] for r in rows] == [0, 1, 2, 3]
     for r in rows:
-        step = (r["update_step"] + 1) * per_update  # optimiser steps after the update
-        frac = 1.0 - step / cfg["num_gradient_steps"]
-        assert r["br_lr"] == pytest.approx(cfg["lr"] * (f + (1 - f) * frac), rel=1e-5, abs=1e-9)
+        if r["update_step"] in (0, 2, 3):  # exact_eval_interval 2 and the last
+            assert GAP_KEYS <= set(r)
+            assert r["br_value_vs_avg"] == pytest.approx(r["exploitability"], abs=1e-6)
+            assert r["br_gap_vs_avg"] >= -1e-9 and r["br_gap_vs_mix"] >= -1e-9
+            for o in ("avg", "mix"):
+                assert r[f"br_gap_vs_{o}"] == pytest.approx(
+                    r[f"br_value_vs_{o}"] - r[f"learned_value_vs_{o}"], abs=1e-9
+                )
+        else:
+            assert not GAP_KEYS & set(r)
+    # the last update's gaps are those of the full checkpoints' tables
+    obs = jnp.zeros((24,))
+    avg_net = ActorDiscreteMLP(3, 16)
+    avg = load_params(
+        os.path.join(run_dir, "full", "avg_policy_0.msgpack"),
+        avg_net.init(jax.random.PRNGKey(0), obs),
+    )
+    avg_table = np.asarray(L.policy_array_from_network(
+        lambda p, o: (avg_net.apply(p, o), None), avg, L._INFOSET_LIST
+    ), np.float64)
+    if method == "ppo":
+        br_net = ActorCriticDiscreteMLP(3, 16)
+        br = load_params(
+            os.path.join(run_dir, "full", "br_0.msgpack"), br_net.init(jax.random.PRNGKey(0), obs)
+        )
+        br_table = L.policy_array_from_network(br_net.apply, br, L._INFOSET_LIST)
+    else:
+        br_net = QNetworkDiscreteMLP(3, 16)
+        br = load_params(
+            os.path.join(run_dir, "full", "br_0.msgpack"), br_net.init(jax.random.PRNGKey(0), obs)
+        )
+        br_table = L.policy_array_from_qnetwork(br_net.apply, br, L._INFOSET_LIST)
+    want = br_gap_metrics(avg_table, np.asarray(br_table, np.float64), 0.3)
+    for k in GAP_KEYS:
+        assert rows[-1][k] == pytest.approx(want[k], abs=1e-4), k
 
 
-def test_env_steps_past_int32(monkeypatch, tmp_path):
-    cfg = {"num_envs": 1024, "num_steps_per_env_per_update": 64}
-    assert leduc_pqn_nfsp.env_steps_after(45775, cfg) == 45776 * 65536 > 2**31
-    _, rows = _run(monkeypatch, tmp_path)
-    assert [r["env_steps"] for r in rows] == [64 * (r["update_step"] + 1) for r in rows]
+def test_log_br_gap_refused(tmp_path):
+    config = _config("kuhn", "ppo", tmp_path)
+    with pytest.raises(ValueError, match="log_br_gap"):
+        selfplay_common.run(config, selfplay_common.kuhn_game, PPONFSP)
+    config = _config("leduc", "ppo", tmp_path, br_mode_scheme="learner_seat")
+    with pytest.raises(ValueError, match="log_br_gap"):
+        selfplay_common.run(config, selfplay_common.leduc_game, PPONFSP)

@@ -373,7 +373,7 @@ def test_holdem_spot_checks():
     freq = action_counts(limit, with_rest(trash), facing)
     assert freq[1] == 0.0 and freq[2] == pytest.approx(0.55 - (0.1 + 0.35 * 5 / 12), abs=0.03)
     nl = heuristic_policy("texas_nolimit_holdem")
-    chips = lambda own, top: jnp.array([own, top], jnp.float32)  # noqa: E731
+    chips = lambda own, top: jnp.array([own, top], jnp.float32) / 100  # noqa: E731  (env scale)
     obs = jnp.concatenate([aces, chips(1, 2), jnp.zeros(22)])
     freq = action_counts(nl, obs, [True] * 5)
     assert freq[3] == pytest.approx(0.5, abs=0.03) and freq[4] == 0.0  # aces go all in half the time

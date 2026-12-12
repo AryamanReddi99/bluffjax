@@ -1,47 +1,72 @@
+# PPO-NFSP for Kuhn Poker (kuhn_ppo_nfsp.py).
+# The method's settings are the same in every game but for vf_clip (set
+# per game, as in config_ppo.yaml); only the env differs.
 # 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
 # the half/ checkpoint is after 762 updates (~5e7 samples)
 num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
-num_epochs: 4
+num_epochs: 8
 num_minibatches: 4
 
-# BR (PPO) optimizer
-lr: 2.5e-4
-anneal_lr: false  # constant learning rate (best in the Kuhn/Leduc sweep, 14 Oct 2026)
-gamma: 0.99
+# Best response (PPO), trained on the decisions taken while following it
+lr: 1.0e-3
+lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
+gamma: 1.0  # undiscounted, as in the NFSP paper
 gae_lambda: 0.95
 clip_eps: 0.2
 vf_clip: 0.3  # 0.2 x the std of a game's return under random play (reward units)
-ent_coef: 0.1  # best in the Kuhn/Leduc sweep (14 Oct 2026)
+ent_coef: 0.1
+# entropy coefficient: ent_coef until ent_decay_start x the updates, then
+# linear to ent_coef * ent_final_frac at the last update (1.0: constant)
+ent_final_frac: 1.0
+ent_decay_start: 0.5
 vf_coef: 1.0
 max_grad_norm: 0.5
+target_kl: 0.015  # an update's epochs stop after the first whose mean KL exceeds this (.inf, on the command line inf: never)
+fc_dim_size: 128  # both networks
 
-# Shared network architecture
-fc_dim_size: 128
-
-# NFSP-specific knobs
+# NFSP
+# br_mode_scheme anticipatory: every player follows the BR for a whole game
+# with probability anticipatory_eta, else the average policy; learner_seat:
+# one player per game, drawn uniformly, follows the BR
+br_mode_scheme: anticipatory
 anticipatory_eta: 0.1
 sl_reservoir_capacity: 1000000  # Algorithm R sample of all BR decisions
 sl_batch_size: 256
 sl_num_steps_per_update: 512  # 2 SL samples per env step, as in NFSP/OpenSpiel
-sl_lr: 3e-4
+sl_lr: 3.0e-4
+sl_lr_final_frac: 0.0  # linear decay to sl_lr * sl_lr_final_frac over all SL steps
+sl_max_grad_norm: 0.5
+# reservoir target of a BR decision: sampled (the action played), greedy (the
+# argmax of the BR's logits) or sharpened (a sample of softmax(BR logits /
+# sl_target_temperature)); the BR always plays the sampled action
+sl_target: sharpened
+sl_target_temperature: 0.1
 
-# Exact evaluation of the average and BR policies, every eval_interval updates
-# and after the last one: exploitability, value against random (the exact
-# expected return per hand against uniformly random play, averaged over both
-# seats) and the Kuhn policy metrics (game/, game_br/)
-eval_interval: 10  # updates between exact evaluations (and after the last)
-# Evaluation against random (*_vs_random metrics): each policy plays
-# compare_episodes complete hands against uniformly random legal play, its
-# position alternating between first and second to act, every compare_interval
-# updates and after the last one
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [3e-4, 1e-3], anticipatory_eta: [0.1, 0.2]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1, else float32
+
+# Exact evaluation of the average policy (and the BR's exploitability), every
+# exact_eval_interval updates and after the last one: exploitability, value
+# against random (the exact expected return per hand against uniformly random
+# play, averaged over both seats) and the Kuhn policy metrics (game/)
+exact_eval_interval: 10  # updates between exact evaluations (and after the last; 0: none)
+# Evaluation against random (*_vs_random metrics): the average policy (and the
+# BR, *_br_vs_random) plays compare_episodes complete hands against uniformly
+# random legal play, its position alternating between first and second to act,
+# every compare_interval updates and after the last one
 compare: true  # false: no evaluation against random
 compare_episodes: 10  # complete hands against random, for each policy
 compare_interval: 1  # updates between evaluations (and after the last)
 
 # run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml,
-# results.jsonl and the half/ and full/ checkpoints (see the script docstring)
+# results.jsonl and the average policy and the BR after half and all of the
+# updates (half/, full/; see bluffjax/examples/nfsp_common.py)
 save_dir: ${repo_root:}/checkpoints/kuhn
 save_checkpoints: true
 

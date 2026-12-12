@@ -1,4 +1,6 @@
-"""Tests of the Werewolf environment and of the Werewolf NFSP training targets.
+"""Tests of the Werewolf environment, the per-player training targets
+(selfplay_common) on Werewolf rollouts and the evaluation against random
+(selfplay_common.werewolf_game).
 
 Most checks run on random legal play: every reachable state of a few hundred
 games is checked against the rules (and the observation against a numpy
@@ -962,16 +964,15 @@ def test_random_play_village_win_rate(n, k, expected):
     assert abs(village.mean() - p) < 5 * sigma, (village.mean(), p)
 
 
-# ---------------------------------------------------------------- NFSP targets
+# ---------------------------------------------------------------- training code
 
 
-def _training_modules():
-    for dep in ("distrax", "hydra", "optax", "wandb"):
+def _selfplay_common():
+    for dep in ("distrax", "hydra", "optax"):
         pytest.importorskip(dep)
-    from bluffjax.examples.werewolf import werewolf_ppo_nfsp as ppo
-    from bluffjax.examples.werewolf import werewolf_pqn_nfsp as pqn
+    from bluffjax.examples import selfplay_common
 
-    return ppo, pqn
+    return selfplay_common
 
 
 def _next_decisions(dones, players, last_player):
@@ -1101,7 +1102,7 @@ def _crafted():
 
 @pytest.mark.parametrize("case", ["crafted", "rollout"])
 def test_per_player_gae_matches_brute_force(case):
-    ppo, _ = _training_modules()
+    sc = _selfplay_common()
     rewards, dones, players, last_player = (
         _crafted() if case == "crafted" else werewolf_rollout()
     )
@@ -1110,10 +1111,11 @@ def test_per_player_gae_matches_brute_force(case):
     values = rng.integers(-5, 6, (T, B)).astype(np.float32)
     last_value = rng.integers(-5, 6, B).astype(np.float32)
     for gamma, lam in [(1.0, 1.0), (1.0, 0.0), (0.99, 0.95)]:
-        adv, targets, valid = ppo.per_player_gae(
+        adv, targets, valid = sc.per_player_gae(
             jnp.asarray(values),
             jnp.asarray(rewards, jnp.float32),
             jnp.asarray(dones),
+            jnp.zeros(rewards.shape, bool),  # no game reaches the horizon
             jnp.asarray(players),
             jnp.asarray(last_value),
             jnp.asarray(last_player),
@@ -1147,7 +1149,7 @@ def test_per_player_gae_matches_brute_force(case):
 
 @pytest.mark.parametrize("case", ["crafted", "rollout"])
 def test_per_player_q_lambda_matches_brute_force(case):
-    _, pqn = _training_modules()
+    sc = _selfplay_common()
     rewards, dones, players, last_player = (
         _crafted() if case == "crafted" else werewolf_rollout()
     )
@@ -1158,10 +1160,11 @@ def test_per_player_q_lambda_matches_brute_force(case):
     is_br = rng.random((T, B)) < 0.5
     for gamma, lam in [(1.0, 1.0), (1.0, 0.0), (1.0, 0.5), (0.99, 0.9)]:
         traces = (lam * is_br).astype(np.float32)
-        targets, valid = pqn.per_player_q_lambda_targets(
+        targets, valid = sc.per_player_q_lambda_targets(
             jnp.asarray(q_max),
             jnp.asarray(rewards, jnp.float32),
             jnp.asarray(dones),
+            jnp.zeros(rewards.shape, bool),  # no game reaches the horizon
             jnp.asarray(players),
             jnp.asarray(traces),
             jnp.asarray(last_q),
@@ -1176,100 +1179,46 @@ def test_per_player_q_lambda_matches_brute_force(case):
         np.testing.assert_allclose(targets, ref, rtol=0, atol=tol)
 
 
-def test_reservoir_matches_algorithm_r():
-    ppo, pqn = _training_modules()
-    capacity, batch, obs_dim, actions = 50, 64, 3, 4
-    for module in (ppo, pqn):
-        buf = module.SLBufferState(
-            obs=jnp.zeros((capacity, obs_dim)),
-            action_mask=jnp.zeros((capacity, actions), bool),
-            action=jnp.full((capacity,), -1, jnp.int32),
-            seen=jnp.int32(0),
-            size=jnp.int32(0),
-        )
-        ref_obs = np.zeros((capacity, obs_dim))
-        ref_action = np.full(capacity, -1)
-        seen = 0
-        rng = np.random.default_rng(2)
-        for i in range(8):
-            obs = rng.normal(size=(batch, obs_dim)).astype(np.float32)
-            mask = rng.random((batch, actions)) < 0.5
-            action = rng.integers(0, actions, batch).astype(np.int32)
-            valid = rng.random(batch) < 0.7
-            key = jax.random.PRNGKey(i)
-            buf = module.reservoir_append(
-                buf,
-                jnp.asarray(obs),
-                jnp.asarray(mask),
-                jnp.asarray(action),
-                jnp.asarray(valid),
-                key,
-            )
-            # Algorithm R one item at a time, with the same uniform draws
-            valid_i = jnp.asarray(valid, jnp.int32)
-            k = jnp.int32(seen) + jnp.cumsum(valid_i) - valid_i
-            j = np.asarray(jax.random.randint(key, k.shape, 0, k + 1, dtype=jnp.int32))
-            for r in range(batch):
-                if not valid[r]:
-                    continue
-                slot = seen if seen < capacity else j[r]
-                if slot < capacity:
-                    ref_obs[slot], ref_action[slot] = obs[r], action[r]
-                seen += 1
-            np.testing.assert_array_equal(
-                np.asarray(buf.obs), ref_obs.astype(np.float32)
-            )
-            np.testing.assert_array_equal(np.asarray(buf.action), ref_action)
-            assert int(buf.seen) == seen and int(buf.size) == min(seen, capacity)
-
-
 def test_team_evaluation_matches_random_play():
     """A uniformly random learner controlling one team against random
     opponents, the werewolves and the humans alternating over the games, wins
     as often as random play does, as the werewolves and as the humans; every
     game has a winner within the horizon, so there are no draws and the return
     is 10 per win and -10 per loss."""
-    ppo, pqn = _training_modules()
+    sc = _selfplay_common()
     roles, total = random_outcomes(8, 2, num_games=20000, seed=11)
     ww = roles == WEREWOLF
     p_ww = (total > 0)[ww].mean()
     p_human = (total > 0)[~ww].mean()
-    env = _env()
-
-    def act(params, obs, action_mask, rng):
-        return jax.random.categorical(rng, jnp.where(action_mask, 0.0, -jnp.inf))
+    game = sc.werewolf_game({"env_kwargs": {"num_agents": 8, "num_werewolves": 2}})
 
     num_games = 6000
-    for i, module in enumerate((ppo, pqn)):
-        result = jax.jit(
-            lambda key, m=module: m.play_eval_games(
-                env, act, None, act, None, num_games, key
-            )
-        )(jax.random.PRNGKey(20 + i))
-        side = np.asarray(result.werewolf)
-        np.testing.assert_array_equal(side, (side[0] + np.arange(num_games)) % 2)
-        res = _np(module.eval_metrics("x", result))
-        frac = res["learner_werewolf_frac_x"]
-        assert frac == 0.5, frac  # an even number of games
-        for key, p, games in [
-            ("win_rate_as_werewolf_x", p_ww, frac * num_games),
-            ("win_rate_as_human_x", p_human, (1 - frac) * num_games),
-        ]:
-            assert abs(res[key] - p) < 5 * np.sqrt(p * (1 - p) / games), (
-                key,
-                res[key],
-                p,
-            )
-        np.testing.assert_allclose(
-            res["win_rate_x"],
-            frac * res["win_rate_as_werewolf_x"]
-            + (1 - frac) * res["win_rate_as_human_x"],
-            rtol=1e-5,
+    res = _np(
+        jax.jit(lambda key: game.vs_random(sc._act_random, None, num_games, key))(
+            jax.random.PRNGKey(20)
         )
-        assert res["draw_rate_x"] == 0.0
-        np.testing.assert_allclose(res["win_rate_x"] + res["loss_rate_x"], 1.0, rtol=1e-6)
-        np.testing.assert_allclose(res["win_rate_decided_x"], res["win_rate_x"], rtol=1e-6)
-        np.testing.assert_allclose(
-            res["avg_return_x"], 20 * res["win_rate_x"] - 10, rtol=1e-5, atol=1e-5
-        )  # the mean return is near 0 now that each team is played half the time
-        assert 0 < res["avg_episode_length_x"] <= env.horizon
+    )
+    frac = res["learner_werewolf_frac_vs_random"]
+    assert frac == 0.5, frac  # an even number of games
+    for key, p, games in [
+        ("werewolf_win_rate_vs_random", p_ww, frac * num_games),
+        ("human_win_rate_vs_random", p_human, (1 - frac) * num_games),
+    ]:
+        assert abs(res[key] - p) < 5 * np.sqrt(p * (1 - p) / games), (key, res[key], p)
+    np.testing.assert_allclose(
+        res["win_rate_vs_random"],
+        frac * res["werewolf_win_rate_vs_random"]
+        + (1 - frac) * res["human_win_rate_vs_random"],
+        rtol=1e-5,
+    )
+    assert res["draw_rate_vs_random"] == 0.0
+    np.testing.assert_allclose(
+        res["win_rate_vs_random"] + res["loss_rate_vs_random"], 1.0, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        res["win_rate_decided_vs_random"], res["win_rate_vs_random"], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        res["avg_return_vs_random"], 20 * res["win_rate_vs_random"] - 10, rtol=1e-5, atol=1e-5
+    )  # the mean return is near 0 now that each team is played half the time
+    assert 0 < res["avg_episode_length_vs_random"] <= game.env.horizon

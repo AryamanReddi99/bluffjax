@@ -80,7 +80,7 @@ import optax
 import wandb
 
 from bluffjax import make
-from bluffjax.examples.parallel_nfsp_common import print_final_exact
+from bluffjax.examples.eval_common import print_final_exact
 from bluffjax.examples.run_utils import (
     ResultsLog,
     env_steps_after,

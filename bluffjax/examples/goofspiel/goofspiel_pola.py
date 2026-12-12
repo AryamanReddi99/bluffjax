@@ -37,7 +37,7 @@ through phi.
   trained on the base rollout by goofspiel_ppo.py's clipped value loss
   (vf_clip).
 - Objectives: Loaded DiCE (goofspiel_dice.py) on per-seat GAE advantages
-  from the critic (parallel_nfsp_common.per_agent_gae), normalised per
+  from the critic (selfplay_common.per_agent_gae), normalised per
   minibatch over every valid decision of both seats, importance-corrected
   against whichever policy sampled the data, with episode starts from the done
   flags (envs auto-reset inside step; games last N steps) and dependence on
@@ -127,11 +127,10 @@ import wandb
 from bluffjax import make
 from bluffjax.environments.goofspiel.goofspiel import GoofspielState
 from bluffjax.examples.goofspiel import goofspiel_dice as D
-from bluffjax.examples.parallel_nfsp_common import (
+from bluffjax.examples.eval_common import (
     eval_metrics,
     evaluate_goofspiel,
     log_update,
-    per_agent_gae,
     print_final_evals,
     print_final_exact,
     sample_logits,
@@ -143,6 +142,7 @@ from bluffjax.examples.run_utils import (
     make_run_dir,
     save_seed_params,
 )
+from bluffjax.examples.selfplay_common import per_agent_gae
 from bluffjax.metrics import Counts, make_metrics, masked_totals, prefixed
 from bluffjax.networks.mlp import ActorCriticDiscreteMLP
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE

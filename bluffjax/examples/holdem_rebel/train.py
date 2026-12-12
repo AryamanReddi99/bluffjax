@@ -30,7 +30,7 @@ deal from both seats) against simple opponents, logged as
 avg_return_vs_<opp> (ReBeL's mean reward per hand, in chips) and
 avg_return_se_vs_<opp> (its standard error over deals), with opp = random,
 always_call, always_raise (and always_allin in No-Limit) and, with
-compare_with, baseline (that ReBeL network, as NFSP names it); and the game metrics
+compare_with, baseline (that ReBeL network); and the game metrics
 (bluffjax.metrics.texas_limit_holdem / texas_nolimit_holdem) of ReBeL
 playing itself in the env with test-time search, over `metric_deals` deals
 played from both seats, logged as game/<name>. ReBeL's training data comes
@@ -551,7 +551,7 @@ def _train(game: HoldemGame, cfg: dict, run_dir: str, log: ResultsLog) -> None:
         out = {}
         opponents = [(name, i) for i, name in enumerate(heuristic_names)]
         if play_checkpoint is not None:
-            opponents.append(("baseline", None))  # the compare_with network, as in NFSP
+            opponents.append(("baseline", None))  # the compare_with network
         for name, idx in opponents:
             results = []
             for _ in range(max(1, num_deals // eval_batch)):

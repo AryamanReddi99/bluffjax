@@ -226,12 +226,14 @@ Training scripts live in [`bluffjax/examples/`](bluffjax/examples):
 | Kuhn Poker | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Leduc Hold'em | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | |
 | Heads-up Limit / No-Limit Hold'em | | | | | ✅ | ✅ | ✅ |
-| 5-Card Draw, 7-Card Stud, Werewolf, Bluff | | | | | ✅ | ✅ | |
+| Goofspiel, Kemps, 5-Card Draw, 7-Card Stud, Werewolf, Bluff | | | | | ✅ | ✅ | |
 
 ```bash
 uv run --extra baselines python bluffjax/examples/kuhn/kuhn_cfr.py         # tabular CFR
 uv run --extra baselines python bluffjax/examples/kuhn/kuhn_ppo_nfsp.py    # PPO-NFSP in self-play
 ```
+
+PPO-NFSP and PQN-NFSP run the same code ([`nfsp_common.py`](bluffjax/examples/nfsp_common.py)) with the same hyperparameters in every game. The evaluated policy is the average policy; the checkpoints hold the average policy and the best response.
 
 `--extra baselines` adds the training dependencies: `distrax`, `optax`, `chex`, `hydra-core` and `wandb`. Each training script reads its `config_*.yaml` through Hydra, so you can override any key on the command line. A script trains `num_seeds` seeds in parallel on one GPU with `jax.vmap`. Add `wandb=true` to log them to [Weights & Biases](https://wandb.ai), one run per seed, grouped by job. Set `WANDB_MODE=offline` to keep the runs local. Wherever you launch from, scripts that save checkpoints write them to `checkpoints/<game>/`, and Hydra writes its config and log to `outputs/`, both at the repo root and gitignored.
 

@@ -27,33 +27,37 @@ Sampled evaluation (bluffjax.examples.kuhn_leduc_eval):
   policies) the mean return per hand matches value_vs_random of their tables
   (policy_array_from_network / policy_array_from_qnetwork) within 4.5
   standard errors, per position and averaged.
-- vs_random_metrics' names and values, maybe_vs_random_metrics only playing
-  when due, and training doesn't depend on the evaluation (compare on / off
-  give the same networks).
-- In the training scripts (a spy on play_vs_random), every evaluation plays
-  exactly compare_episodes complete hands per policy (NFSP: average policy and
-  BR), alternating the learner's position, every compare_interval updates and
-  after the last one, with the networks of that update.
+- vs_random_metrics' names and values; the evaluation key is a stream of
+  its own, and training doesn't depend on the evaluation (compare on / off
+  give the same networks, for self-play PPO and for PQN-NFSP's BR and
+  average policy).
+- In the trainers (selfplay_common.run's train; a spy on play_vs_random),
+  every evaluation plays exactly compare_episodes complete hands per policy
+  (NFSP: average policy and BR), alternating the learner's position, every
+  compare_interval updates and after the last one.
 """
 
 import functools
 import itertools
+import os
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from omegaconf import OmegaConf
 
 from bluffjax import make
 from bluffjax.examples import kuhn_leduc_eval as kle
 from bluffjax.examples import selfplay_common
-from bluffjax.examples.kuhn import kuhn_pqn_nfsp
-from bluffjax.examples.leduc import leduc_ppo_nfsp
+from bluffjax.examples.eval_common import sample_logits
+from bluffjax.examples.nfsp_common import PPONFSP, PQNNFSP
 from bluffjax.examples.ppo_common import PPO
-from bluffjax.examples.pqn_common import PQN
+from bluffjax.examples.pqn_common import PQN, greedy
 from bluffjax.examples.run_utils import ResultsLog
 from bluffjax.utils.game_utils import kuhn_exploitability as ke
 from bluffjax.utils.game_utils import leduc_exploitability as le
+from bluffjax.utils.paths import register_resolvers
 
 PASS, BET = 0, 1
 FOLD, CALL, RAISE = 0, 1, 2
@@ -91,6 +95,18 @@ def obs_apply(params, obs):
     """Logits (or Q-values) of the observation."""
     w1, w2 = params
     return jnp.tanh(obs @ w1) @ w2
+
+
+def softmax_policy(params, obs, mask, rng):
+    """A sample of the softmax of obs_apply over the legal actions (the
+    policy-network evaluation of the trainers)."""
+    return sample_logits(obs_apply(params, obs), mask, rng)
+
+
+def greedy_policy(params, obs, mask, rng):
+    """The argmax of obs_apply over the legal actions, ties to the first (the
+    Q-network evaluation of the trainers)."""
+    return greedy(obs_apply(params, obs), mask)
 
 
 def kuhn_table(params, greedy=False) -> np.ndarray:
@@ -356,7 +372,7 @@ def test_leduc_env_brute_force(leduc):
 def test_plays_complete_games_with_rotating_seats(request, game, num_games):
     env = request.getfixturevalue(game)
     obs_dim = 9 if game == "kuhn" else 24
-    act = kle.softmax_policy(obs_apply)
+    act = softmax_policy
     params = obs_params(1, obs_dim, env.num_actions)
     play = jax.jit(functools.partial(kle.play_vs_random, env, act), static_argnums=1)
     offsets = set()
@@ -455,7 +471,7 @@ def test_monte_carlo_matches_exact_value(request, game, greedy, seed):
         assert le.value_vs_random_from_policy_array(
             table, le._KEY_TO_IDX
         ) == pytest.approx(exact.mean(), abs=1e-12)
-    act = (kle.greedy_policy if greedy else kle.softmax_policy)(obs_apply)
+    act = greedy_policy if greedy else softmax_policy
     n = 30000
     rec = jax.tree_util.tree_map(
         np.asarray,
@@ -474,21 +490,18 @@ def test_monte_carlo_matches_exact_value(request, game, greedy, seed):
     assert abs(ret.mean() - exact.mean()) < 4.5 * se
 
 
-def test_metrics_names_and_due(kuhn):
-    act = kle.softmax_policy(obs_apply)
+def test_metrics_names_and_key(kuhn):
     params = obs_params(0, 9, 2)
-    policies = {"vs_random": (act, params), "br_vs_random": (act, params)}
+    policies = {"vs_random": (softmax_policy, params), "br_vs_random": (softmax_policy, params)}
     n = 10
-
-    @jax.jit
-    def run(rng, due):
-        return kle.maybe_vs_random_metrics(kuhn, policies, n, rng, due)
-
-    metrics = {k: float(v) for k, v in run(jax.random.PRNGKey(0), True).items()}
+    metrics = jax.jit(lambda rng: kle.vs_random_metrics(kuhn, policies, n, rng))(
+        jax.random.PRNGKey(0)
+    )
+    metrics = {k: float(v) for k, v in metrics.items()}
     assert set(metrics) == {
         p + name for p in METRIC_PREFIXES for name in policies
     }
-    assert all(kle.is_sampled_metric(k) for k in metrics)
+    assert all(selfplay_common.is_eval_metric(k) for k in metrics)
     for name in policies:
         win, loss, draw = (metrics[f"{k}_rate_{name}"] for k in ("win", "loss", "draw"))
         assert win + loss + draw == pytest.approx(1.0)
@@ -497,10 +510,8 @@ def test_metrics_names_and_due(kuhn):
         assert metrics[f"win_rate_decided_{name}"] == pytest.approx(win)
         assert 2.0 <= metrics[f"avg_episode_length_{name}"] <= 3.0
         assert -2.0 <= metrics[f"avg_return_{name}"] <= 2.0
-    zeros = run(jax.random.PRNGKey(0), False)
-    assert all(float(v) == 0.0 for v in zeros.values())
-    for key in ("value_vs_random", "value_br_vs_random", "exploitability"):
-        assert not kle.is_sampled_metric(key)
+    for key in ("value_vs_random", "exploitability", "br_exploitability"):
+        assert not selfplay_common.is_eval_metric(key)
     # the key is a stream of its own
     rng = jax.random.PRNGKey(3)
     key = kle.eval_key(rng)
@@ -509,101 +520,73 @@ def test_metrics_names_and_due(kuhn):
             assert not np.array_equal(np.asarray(k), np.asarray(key))
 
 
-def _small_config(**extra):
-    config = dict(
-        num_envs=16, num_steps_per_env_per_update=8, num_epochs=1,
-        num_minibatches=2, lr=5e-3, anneal_lr=True, gamma=0.99,
-        max_grad_norm=0.5, fc_dim_size=16, eval_interval=2,
-        compare=True, compare_episodes=4, compare_interval=1,
-        env_kwargs={}, num_update_steps=3,
+EXAMPLES = os.path.dirname(selfplay_common.__file__)
+GAMES = {"kuhn": selfplay_common.kuhn_game, "leduc": selfplay_common.leduc_game}
+
+
+def _build(game, method, algorithm, results_log, num_updates=3, **extra):
+    """train(rng) of one seed of examples/{game}/config_{method}.yaml, tiny,
+    through selfplay_common.make_train."""
+    register_resolvers()
+    cfg = OmegaConf.load(os.path.join(EXAMPLES, game, f"config_{method}.yaml"))
+    del cfg["hydra"]
+    config = OmegaConf.to_container(cfg, resolve=True)
+    config.update(
+        num_timesteps=num_updates * 16 * 8, num_envs=16,
+        num_steps_per_env_per_update=8, num_epochs=1, num_minibatches=2,
+        lr=5e-3, fc_dim_size=16, exact_eval_interval=2, compare=True,
+        compare_episodes=4, compare_interval=1, sweep=None,
     )
+    if "nfsp" in method:
+        config.update(
+            sl_reservoir_capacity=200, sl_batch_size=16, sl_num_steps_per_update=2,
+            sl_lr=3e-3, anticipatory_eta=0.3, log_br_gap=False,
+        )
     config.update(extra)
-    config["num_gradient_steps"] = 3 * config["num_epochs"] * config["num_minibatches"]
-    return config
+    config = selfplay_common.prepare_config(config)
+    g = GAMES[game](config)
+    algo = algorithm(config, g.env)
+    logs = selfplay_common.Logs()
+    logs.results = results_log
+    train = selfplay_common.make_train(config, g, algo, logs)
+    tables = None if g.exact is None else g.exact.tables
+    return lambda rng: train(rng, jnp.int32(0), {}, tables)
 
 
-def _selfplay(algorithm):
-    """build(config, results_log) -> train(rng) of one Kuhn self-play seed
-    (bluffjax/examples/selfplay_common.py)."""
-
-    def build(config, results_log):
-        config = dict(
-            config, exact_eval_interval=config["eval_interval"], lr_final_frac=0.0,
-            ent_final_frac=1.0, optimizer="adam",
-        )
-        game = selfplay_common.kuhn_game(config)
-        logs = selfplay_common.Logs()
-        logs.results = results_log
-        train = selfplay_common.make_train(
-            config, game, algorithm(config, game.env), logs
-        )
-        return lambda rng: train(rng, jnp.int32(0), {}, game.exact.tables)
-
-    return build
-
-
-def _nfsp(mod, monkeypatch):
-    """build(config, results_log) -> train(rng) of one seed of an NFSP script."""
-
-    def build(config, results_log):
-        monkeypatch.setattr(mod, "RESULTS_LOG", results_log)
-        train = mod.make_train(config)
-        return lambda rng: train(rng, jnp.int32(0))
-
-    return build
-
-
-@pytest.mark.parametrize("name", ["kuhn_ppo", "kuhn_pqn_nfsp"])
-def test_training_does_not_depend_on_the_evaluation(monkeypatch, tmp_path, name):
-    if name == "kuhn_ppo":
-        build = _selfplay(PPO)
-        extra = dict(gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.0, vf_coef=1.0)
-    else:
-        build = _nfsp(kuhn_pqn_nfsp, monkeypatch)
-        extra = dict(
-            start_e=1.0, end_e=0.05, exploration_fraction=0.5, q_lambda=0.9,
-            anticipatory_eta=0.3, sl_reservoir_capacity=200, sl_batch_size=16,
-            sl_num_steps_per_update=2, sl_lr=3e-3,
-        )
+@pytest.mark.parametrize("method", ["ppo", "pqn_nfsp"])
+def test_training_does_not_depend_on_the_evaluation(tmp_path, method):
+    algorithm = PPO if method == "ppo" else PQNNFSP
     finals = []
     for compare in (True, False):
-        train = build(_small_config(compare=compare, **extra), ResultsLog(str(tmp_path)))
+        train = _build(
+            "kuhn", method, algorithm, ResultsLog(str(tmp_path)), compare=compare
+        )
         finals.append(jax.jit(train)(jax.random.PRNGKey(0)))
     jax.effects_barrier()
-    attrs = ["train_state"] if name == "kuhn_ppo" else ["avg_train_state", "br_train_state"]
-    for attr in attrs:
-        a, b = (getattr(f, attr).params for f in finals)
+    nets = [lambda f: f.train_state.params]
+    if method == "pqn_nfsp":
+        nets.append(lambda f: f.extra.avg.params)
+    for net in nets:
+        a, b = (net(f) for f in finals)
         for x, y in zip(jax.tree_util.tree_leaves(a), jax.tree_util.tree_leaves(b)):
             # equal up to the rounding of differently compiled programs (a
             # different random stream would move them by far more)
             np.testing.assert_allclose(np.asarray(x), np.asarray(y), atol=1e-6)
 
 
-PPO_KEYS = dict(gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.0, vf_coef=1.0)
-PQN_KEYS = dict(start_e=1.0, end_e=0.05, exploration_fraction=0.5, q_lambda=0.9)
-NFSP_KEYS = dict(
-    anticipatory_eta=0.3, sl_reservoir_capacity=200, sl_batch_size=16,
-    sl_num_steps_per_update=2, sl_lr=3e-3,
-)
-
-
 @pytest.mark.parametrize(
-    "name, extra, num_policies",
+    "game, method, algorithm, num_policies",
     [
-        ("kuhn_ppo", PPO_KEYS, 1),
-        ("kuhn_pqn", PQN_KEYS, 1),
-        ("kuhn_pqn_nfsp", {**PQN_KEYS, **NFSP_KEYS}, 2),
-        ("leduc_ppo_nfsp", {**PPO_KEYS, **NFSP_KEYS}, 2),
+        ("kuhn", "ppo", PPO, 1),
+        ("kuhn", "pqn", PQN, 1),
+        ("kuhn", "pqn_nfsp", PQNNFSP, 2),
+        ("leduc", "ppo_nfsp", PPONFSP, 2),
     ],
     ids=["kuhn_ppo", "kuhn_pqn", "kuhn_pqn_nfsp", "leduc_ppo_nfsp"],
 )
-def test_scripts_play_complete_games(monkeypatch, tmp_path, name, extra, num_policies):
-    build = {
-        "kuhn_ppo": _selfplay(PPO),
-        "kuhn_pqn": _selfplay(PQN),
-        "kuhn_pqn_nfsp": _nfsp(kuhn_pqn_nfsp, monkeypatch),
-        "leduc_ppo_nfsp": _nfsp(leduc_ppo_nfsp, monkeypatch),
-    }[name]
+def test_trainers_play_complete_games(
+    monkeypatch, tmp_path, game, method, algorithm, num_policies
+):
     calls = []
     play = kle.play_vs_random
 
@@ -622,11 +605,10 @@ def test_scripts_play_complete_games(monkeypatch, tmp_path, name, extra, num_pol
         def log(self, metrics):
             rows.append(metrics)
 
-    config = _small_config(
-        num_update_steps=5, compare_episodes=6, compare_interval=3, **extra
+    train = _build(
+        game, method, algorithm, ResultsLog(str(tmp_path), [Recorder()]),
+        num_updates=5, compare_episodes=6, compare_interval=3,
     )
-    config["num_gradient_steps"] = 5 * config["num_epochs"] * config["num_minibatches"]
-    train = build(config, ResultsLog(str(tmp_path), [Recorder()]))
     jax.block_until_ready(jax.jit(train)(jax.random.PRNGKey(0)))
     jax.effects_barrier()
     evaluated = [0, 3, 4]  # compare_interval 3 and the last update
@@ -638,5 +620,5 @@ def test_scripts_play_complete_games(monkeypatch, tmp_path, name, extra, num_pol
         np.testing.assert_array_equal(position, (offset + np.arange(6)) % 2)
     assert len(rows) == 5
     for u, row in enumerate(rows):
-        sampled = [k for k in row if kle.is_sampled_metric(k)]
+        sampled = [k for k in row if selfplay_common.is_eval_metric(k)]
         assert len(sampled) == (6 * num_policies if u in evaluated else 0)

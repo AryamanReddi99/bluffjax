@@ -1,69 +1,83 @@
+# PPO-NFSP for Heads-up No-Limit Texas Hold'em (hunl_ppo_nfsp.py).
+# The method's settings are the same in every game but for vf_clip (set
+# per game, as in config_ppo.yaml); only the env differs.
 # 1e8 env samples per seed (1525 updates of 1024 envs x 64 steps), 5 seeds;
 # the half/ checkpoint is after 762 updates (~5e7 samples)
 num_timesteps: 1e8  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
 num_steps_per_env_per_update: 64
-num_epochs: 4
+num_epochs: 8
 num_minibatches: 4
 
-# BR (PPO), trained only on decisions made while following the BR
-lr: 2.5e-4
-anneal_lr: false  # constant learning rate (best in the Kuhn/Leduc sweep, 14 Oct 2026)
-gamma: 0.99
+# Best response (PPO), trained on the decisions taken while following it
+lr: 1.0e-3
+lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps (1.0: constant)
+gamma: 1.0  # undiscounted, as in the NFSP paper
 gae_lambda: 0.95
 clip_eps: 0.2
-vf_clip: 10.0  # 0.2 x the std of a game's return under random play (reward units)
-ent_coef: 0.1  # best in the Kuhn/Leduc sweep (14 Oct 2026)
+# 0.2 x 49.5 chips: the std of one player's return per hand under
+# uniformly random play (20,000 hands, stacks of 100)
+vf_clip: 9.9
+ent_coef: 0.1
+# entropy coefficient: ent_coef until ent_decay_start x the updates, then
+# linear to ent_coef * ent_final_frac at the last update (1.0: constant)
+ent_final_frac: 1.0
+ent_decay_start: 0.5
 vf_coef: 1.0
 max_grad_norm: 0.5
+target_kl: 0.015  # an update's epochs stop after the first whose mean KL exceeds this (.inf, on the command line inf: never)
+fc_dim_size: 128  # both networks
 
-# Shared network architecture
-fc_dim_size: 128
-
-# NFSP-specific knobs
-anticipatory_eta: 0.1  # prob. a player follows the BR for a whole hand
+# NFSP
+# br_mode_scheme anticipatory: every player follows the BR for a whole game
+# with probability anticipatory_eta, else the average policy; learner_seat:
+# one player per game, drawn uniformly, follows the BR
+br_mode_scheme: anticipatory
+anticipatory_eta: 0.1
 sl_reservoir_capacity: 1000000  # Algorithm R sample of all BR decisions
 sl_batch_size: 256
 sl_num_steps_per_update: 512  # 2 SL samples per env step, as in NFSP/OpenSpiel
-sl_lr: 3e-4
+sl_lr: 3.0e-4
+sl_lr_final_frac: 0.0  # linear decay to sl_lr * sl_lr_final_frac over all SL steps
+sl_max_grad_norm: 0.5
+# reservoir target of a BR decision: sampled (the action played), greedy (the
+# argmax of the BR's logits) or sharpened (a sample of softmax(BR logits /
+# sl_target_temperature)); the BR always plays the sampled action
+sl_target: sharpened
+sl_target_temperature: 0.1
+
+# Grid of scalar hyperparameters trained together (vmapped), e.g.
+# sweep="{lr: [3e-4, 1e-3], anticipatory_eta: [0.1, 0.2]}" on the command line (see
+# bluffjax/examples/selfplay_common.py)
+sweep: null
+max_vmap_instances: 24  # instances per program; more run as consecutive chunks
+sl_obs_dtype: float32  # the reservoir's observations: bool if every feature is 0/1, else float32
+
+# Evaluation against random (*_vs_random metrics): the average policy (and the
+# BR, *_br_vs_random) plays compare_episodes complete hands against uniformly
+# random legal play in every other seat, its seat rotating over the hands from a
+# random seat (the env draws the first player at random), every compare_interval
+# updates and after the last one (selfplay_common.one_seat_vs_random)
+compare: true  # false: no evaluation against random
+compare_episodes: 10  # complete hands against random
+compare_interval: 1  # updates between evaluations (and after the last)
 
 env_name: hunl
 seed: 0
 num_seeds: 5
 env_kwargs:
   num_agents: 2
-# networks after half and all of the updates, in the run directory (see
-# save_checkpoints in the script)
-save_checkpoints: true
-save_dir: ${repo_root:}/checkpoints/HUNL
-
-# evaluation: the average and best-response policies each play
-# compare_episodes complete hands against the opponent (each deal from both
-# seats), logging avg_return (chips per hand), win_rate, loss_rate,
-# draw_rate, win_rate_decided and avg_episode_length as {stat}_vs_random (or
-# _vs_baseline) for the average policy and {stat}_br_vs_random for the BR
-# (see run_compare_eval in the script)
-compare: true
-compare_mode: random  # "random" or "checkpoint"
-# ReBeL opponent, from hunl_rebel.py --config-name config_rebel_opponent, e.g.
-# ${repo_root:}/checkpoints/HUNL/<run>/full/value_net_0.msgpack (+ value_net_0.json alongside)
-# (with compare_network_type actor_critic: a PPO-NFSP network file, e.g.
-# ${repo_root:}/checkpoints/HUNL/<run>/full/avg_policy_0.msgpack)
-compare_with: ""
-compare_network_type: rebel  # "rebel" (searches at test time) or "actor_critic"
-# ReBeL's search is expensive: one evaluation (compare_episodes 10, 64 CFR
-# iterations, RTX 3080) of the 5 seeds (evaluated together) takes ~3.4 s,
-# ~85 min of a 1525-update run with compare_interval 1 (~1.1 s with 2 seeds;
-# against random: ~5 ms per evaluation)
-compare_episodes: 10  # complete games (hands) for each policy, each deal from both seats
-compare_cfr_iters: null  # ReBeL CFR iterations per subgame when acting; null = as trained
-compare_solve_chunk: 16  # ReBeL subgames solved at once per seed (GPU memory)
-compare_interval: 1  # updates between evaluations (and after the last)
 
 # wandb
 project: bluffjax
 job_type: hunl_ppo_nfsp
 wandb: false
+
+# run directory {save_dir}/{job_type}_{timestamp}/ with config.yaml,
+# results.jsonl and the average policy and the BR after half and all of the
+# updates (half/, full/; see bluffjax/examples/nfsp_common.py)
+save_checkpoints: true
+save_dir: ${repo_root:}/checkpoints/HUNL
 
 # Hydra configs and logs go to outputs/ at the repo root
 hydra:

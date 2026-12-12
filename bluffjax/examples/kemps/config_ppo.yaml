@@ -33,7 +33,7 @@ max_vmap_instances: 24  # instances per program; more run as consecutive chunks
 # partners of one team in compare_episodes complete hands against uniformly
 # random legal play in the other team, the team rotating over the hands, every
 # compare_interval updates and after the last one
-# (parallel_nfsp_common.evaluate_kemps)
+# (eval_common.evaluate_kemps)
 compare: true  # false: no evaluation against random
 compare_episodes: 10  # complete hands against random
 compare_interval: 1  # updates between evaluations (and after the last)

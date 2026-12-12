@@ -1,5 +1,4 @@
-"""Tests of the Bluff game metrics (bluffjax/metrics/bluff.py) and of how the
-Bluff NFSP scripts log them and save their half- and full-budget checkpoints.
+"""Tests of the Bluff game metrics (bluffjax/metrics/bluff.py).
 
 - scripted claims with env.step (auto-reset, as in training): an unchallenged
   lie, a truthful play that is challenged, final-play lies and truths, a free
@@ -11,10 +10,7 @@ Bluff NFSP scripts log them and save their half- and full-budget checkpoints.
   scripts' play_action_lie_frac) and the outcomes from info["challenge_status"],
   and the known values of uniform play (recall 1/2, lie success 2^-(n-1),
   precision = share of lies among the claims challenged);
-- a tiny training run of each script (CPU): results.jsonl holds the game/ and
-  game_br/ metrics of every update, split by the policy of the credited
-  player, and half/ and full/ checkpoints that load into the networks, the
-  half one being the networks after exactly half the updates.
+- the NFSP runs that log them: test_nfsp_games.py.
 """
 
 import functools
@@ -522,66 +518,3 @@ def test_uniform_play_values(num_agents):
     # random picks lie on most claims, and most on the final ones (one card
     # of a rank the hand may not hold)
     assert 0.5 < rates["lie_rate"] < 1.0 and t["final_plays"] > 100
-
-
-# =============================================================================
-# Training scripts
-# =============================================================================
-
-
-def _script(name):
-    for module in ("distrax", "optax", "hydra", "wandb"):
-        pytest.importorskip(module)
-    from bluffjax.examples.bluff import bluff_ppo_nfsp, bluff_pqn_nfsp
-
-    return {"bluff_ppo_nfsp": bluff_ppo_nfsp, "bluff_pqn_nfsp": bluff_pqn_nfsp}[name]
-
-
-def _networks(env, config):
-    from bluffjax.networks.mlp import (
-        ActorCriticDiscreteMLP,
-        ActorDiscreteMLP,
-        QNetworkDiscreteMLP,
-    )
-
-    A, H = env.action_dim, config["fc_dim_size"]
-    if "ppo" in config["job_type"]:
-        return ActorCriticDiscreteMLP(A, H), ActorCriticDiscreteMLP(A, H)
-    return ActorDiscreteMLP(A, H), QNetworkDiscreteMLP(A, H)
-
-
-@pytest.mark.parametrize("name", ["bluff_ppo_nfsp", "bluff_pqn_nfsp"])
-def test_training_run_logs_metrics_and_checkpoints(name, tmp_path, monkeypatch):
-    """See nfsp_run_checks.check_training_run."""
-    from bluffjax.tests.nfsp_run_checks import check_training_run
-
-    ppo = "ppo" in name
-    records = check_training_run(
-        _script(name),
-        monkeypatch,
-        tmp_path,
-        name=name,
-        config_name=name.replace("bluff_", "config_"),
-        env_id="bluff",
-        metrics_cls=Metrics,
-        count_names=(
-            "n_plays", "n_resolved_lies", "n_challenges", "n_lie_decisions",
-            "n_final_plays",
-        ),
-        networks=_networks,
-        opponent_types=("actor_critic", "actor_critic") if ppo else ("actor", "q_network"),
-        overrides={
-            "compare_episodes": 4,
-            "env_kwargs.horizon": 60,
-        },
-        # games end (by the horizon) within the rollouts
-        short_env_kwargs={"horizon": 20},
-    )
-    for r in records:
-        for prefix in ("game", "game_br"):
-            if r[f"{prefix}/n_plays"] > 0:
-                assert 0.0 <= r[f"{prefix}/lie_rate"] <= 1.0
-            else:
-                assert math.isnan(r[f"{prefix}/lie_rate"])
-    assert sum(r["game/n_plays"] for r in records) > 0
-    assert sum(r["game_br/n_plays"] for r in records) > 0

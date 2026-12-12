@@ -42,6 +42,7 @@ import math
 
 import jax
 import numpy as np
+import pytest
 
 from bluffjax import make
 from bluffjax.tests.verification.references.werewolf_reference import (
@@ -296,6 +297,7 @@ class Walker:
 TALK_BRANCHES = 2
 
 
+@pytest.mark.slow
 def test_three_players_one_werewolf():
     walker = Walker(3, 1)
     roots = walker.roots(num_keys=2048)
@@ -306,6 +308,7 @@ def test_three_players_one_werewolf():
     assert stats["winner_0"] > 0 and stats["winner_1"] > 0
 
 
+@pytest.mark.slow
 def test_five_players_two_werewolves_sampled():
     """The smallest configuration with two werewolves, so with attack ties
     and a werewolf night order: one random line of play from each of about

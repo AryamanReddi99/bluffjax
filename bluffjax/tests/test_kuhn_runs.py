@@ -1,24 +1,8 @@
-"""Short real runs of every Kuhn Poker training script (CPU): the run
-directory, results.jsonl and the half / full checkpoints.
+"""Short real runs of the Kuhn Poker CFR, Deep CFR and ReBeL training scripts
+(CPU): the run directory, results.jsonl and the half / full checkpoints.
+(The self-play PPO / PQN / MMD scripts are checked in
+bluffjax/tests/test_selfplay.py, the NFSP ones in bluffjax/tests/test_nfsp.py.)
 
-- PPO-NFSP and PQN-NFSP (bluffjax/examples/kuhn): run() writes
-  config.yaml, results.jsonl with one record per update and seed (env_steps
-  in each; the evaluation against random of every policy, over exactly
-  compare_episodes complete hands, in every record with compare_interval 1;
-  exploitability, value against random and the game/ policy metrics at every
-  exact evaluation, game_br/ for NFSP's best response) and exactly the half/
-  and full/ checkpoint files, which load strictly into the script's networks.
-  The half checkpoint equals the networks of a run stopped after num_half
-  updates (with the schedules of the whole run), the policy metrics,
-  exploitability and value against random logged after update num_half and
-  after the last update are those of the half and full checkpoints, and the
-  full checkpoint differs from the half one. With compare=false no
-  evaluation against random is logged.
-- The rollout statistics have the names shared by every game
-  (episodes_completed, ep_length_avg, return_per_episode[_br]); the output
-  policy's exact evaluation is exploitability / value_vs_random, NFSP's BR
-  adds br. (The self-play PPO / PQN / MMD scripts are checked in
-  bluffjax/tests/test_selfplay.py.)
 - CFR: the half / full checkpoints hold the average strategy after
   iterations // 2 and all iterations with the fields that identify each row's
   infoset (load_average_policy matches rows by them, in any order), the
@@ -37,8 +21,6 @@ directory, results.jsonl and the half / full checkpoints.
   checkpointed networks.
 """
 
-import functools
-import math
 import os
 
 import yaml
@@ -49,106 +31,11 @@ import numpy as np
 import pytest
 
 from bluffjax.examples import run_utils
-from bluffjax.examples.kuhn import (
-    kuhn_cfr,
-    kuhn_deep_cfr,
-    kuhn_ppo_nfsp,
-    kuhn_pqn_nfsp,
-    kuhn_rebel,
-)
+from bluffjax.examples.kuhn import kuhn_cfr, kuhn_deep_cfr, kuhn_rebel
 from bluffjax.metrics.kuhn_poker import METRIC_NAMES, policy_metrics
-from bluffjax.networks.mlp import (
-    ActorCriticDiscreteMLP,
-    ActorDiscreteMLP,
-    QNetworkDiscreteMLP,
-)
 from bluffjax.utils.game_utils import kuhn_exploitability as ke
 
 GAME = [f"game/{name}" for name in METRIC_NAMES]
-GAME_BR = [f"game_br/{name}" for name in METRIC_NAMES]
-H = 16  # hidden units of the tiny networks
-
-# script -> (module, {checkpoint name: (network class, policy helper)},
-#            {checkpoint name: metric prefix}, final-state attribute per name)
-# and the names of the evaluation against random and of the exact value
-VS_RANDOM = {
-    "kuhn_ppo_nfsp": {"avg_policy": "vs_random", "br": "br_vs_random"},
-    "kuhn_pqn_nfsp": {"avg_policy": "vs_random", "br": "br_vs_random"},
-}
-EVAL_PREFIXES = (
-    "win_rate_", "loss_rate_", "draw_rate_", "win_rate_decided_", "avg_return_",
-    "avg_episode_length_",
-)
-COMPARE_EPISODES = 6
-SCRIPTS = {
-    "kuhn_ppo_nfsp": (
-        kuhn_ppo_nfsp,
-        {
-            "avg_policy": (ActorCriticDiscreteMLP, ke.policy_array_from_network),
-            "br": (ActorCriticDiscreteMLP, ke.policy_array_from_network),
-        },
-        {"avg_policy": "game", "br": "game_br"},
-        {"avg_policy": "avg_train_state", "br": "br_train_state"},
-    ),
-    "kuhn_pqn_nfsp": (
-        kuhn_pqn_nfsp,
-        {
-            "avg_policy": (ActorDiscreteMLP, ke.policy_array_from_network),
-            "br": (QNetworkDiscreteMLP, ke.policy_array_from_qnetwork),
-        },
-        {"avg_policy": "game", "br": "game_br"},
-        {"avg_policy": "avg_train_state", "br": "br_train_state"},
-    ),
-}
-# rollout statistics of every update (names shared with the other games)
-ROLLOUT_STATS = {
-    "kuhn_ppo_nfsp": ("episodes_completed", "ep_length_avg", "return_per_episode",
-                      "return_per_episode_br"),
-    "kuhn_pqn_nfsp": ("episodes_completed", "ep_length_avg", "return_per_episode",
-                      "return_per_episode_br"),
-}
-NUM_UPDATES, NUM_ENVS, NUM_STEPS, NUM_SEEDS = 5, 16, 8, 2
-NUM_HALF = 2  # half_update_steps(5)
-
-
-def rl_config(name: str, save_dir: str) -> dict:
-    config = dict(
-        num_timesteps=NUM_UPDATES * NUM_ENVS * NUM_STEPS,
-        num_envs=NUM_ENVS,
-        num_steps_per_env_per_update=NUM_STEPS,
-        num_epochs=1,
-        num_minibatches=2,
-        lr=5e-3,  # large, so that every update moves the networks
-        anneal_lr=True,
-        gamma=1.0,
-        max_grad_norm=0.5,
-        fc_dim_size=H,
-        eval_interval=1,
-        compare=True,
-        compare_episodes=COMPARE_EPISODES,
-        compare_interval=1,
-        save_dir=save_dir,
-        save_checkpoints=True,
-        env_name="kuhn_poker",
-        seed=0,
-        num_seeds=NUM_SEEDS,
-        env_kwargs={},
-        project="bluffjax",
-        job_type=name,
-        wandb=False,
-    )
-    config.update(
-        anticipatory_eta=0.3,
-        sl_reservoir_capacity=500,
-        sl_batch_size=32,
-        sl_num_steps_per_update=2,
-        sl_lr=3e-3,
-    )
-    if "ppo" in name:
-        config.update(gae_lambda=0.95, clip_eps=0.2, vf_clip=0.2, ent_coef=0.01, vf_coef=1.0)
-    else:
-        config.update(start_e=1.0, end_e=0.05, exploration_fraction=0.5, q_lambda=0.9)
-    return config
 
 
 def _files(run_dir: str) -> set[str]:
@@ -169,150 +56,11 @@ def _assert_metrics_close(record: dict, prefix: str, expected: dict, atol: float
         assert record[f"{prefix}/{name}"] == pytest.approx(expected[name], abs=atol), name
 
 
-def _check_vs_random(record: dict, name: str, n: int = COMPARE_EPISODES) -> None:
-    """The evaluation against random of one policy: n complete Kuhn hands."""
-    win, loss, draw = (record[f"{k}_rate_{name}"] for k in ("win", "loss", "draw"))
-    assert win + loss + draw == pytest.approx(1.0)
-    assert draw == 0.0  # no ties in Kuhn
-    assert win * n == pytest.approx(round(win * n), abs=1e-4)  # n hands
-    assert record[f"win_rate_decided_{name}"] == pytest.approx(win)
-    assert 2.0 <= record[f"avg_episode_length_{name}"] <= 3.0  # complete hands
-    ret = record[f"avg_return_{name}"]
-    assert -2.0 <= ret <= 2.0 and ret * n == pytest.approx(round(ret * n), abs=1e-4)
-
-
 def _by_seed(records: list[dict], key: str) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = {}
     for r in records:
         out.setdefault(r["seed_index"], []).append(r)
     return {i: sorted(rs, key=lambda r: r[key]) for i, rs in out.items()}
-
-
-@pytest.mark.parametrize("name", sorted(SCRIPTS))
-def test_rl_run_dir_metrics_and_checkpoints(monkeypatch, tmp_path, name):
-    mod, networks, prefixes, attrs = SCRIPTS[name]
-    config = rl_config(name, str(tmp_path / "runs"))
-    run_dir = mod.run(config)
-    assert config["num_update_steps"] == NUM_UPDATES
-    assert config["half_update_steps"] == NUM_HALF
-    assert os.path.dirname(run_dir) == str(tmp_path / "runs")
-    assert os.path.basename(run_dir).startswith(f"{name}_")
-    assert _files(run_dir) == {"config.yaml", "results.jsonl"} | {
-        f"{stage}/{net}_{i}.msgpack"
-        for stage in ("half", "full")
-        for net in networks
-        for i in range(NUM_SEEDS)
-    }
-
-    records = _by_seed(run_utils.read_results(run_dir), "update_step")
-    assert sorted(records) == list(range(NUM_SEEDS))
-    for rows in records.values():
-        assert [r["update_step"] for r in rows] == list(range(NUM_UPDATES))
-        for u, r in enumerate(rows):
-            assert r["env_steps"] == (u + 1) * NUM_ENVS * NUM_STEPS
-            assert set(ROLLOUT_STATS[name]) <= set(r)
-            assert 2.0 <= r["ep_length_avg"] <= 3.0 and r["episodes_completed"] > 0
-            assert set(GAME) <= set(r)  # eval_interval = 1
-            exact = {"exploitability", "exploitability_br"} & set(r)
-            assert exact == {"exploitability", "exploitability_br"}
-            assert set(GAME_BR) <= set(r)
-            for key in GAME + GAME_BR:
-                if key in r:
-                    assert math.isfinite(r[key])
-            for k in ("p0_bet_jack", "p0_bet_king", "p1_bet_jack", "p0_call_queen"):
-                assert 0.0 <= r[f"game/{k}"] <= 1.0
-            assert 0.0 <= r["game/p0_alpha"] <= 1 / 3
-            # the evaluation against random every update (compare_interval 1)
-            vs_random = {k for k in r if k.endswith("_vs_random")}
-            names = VS_RANDOM[name].values()
-            assert vs_random == {p + n for p in EVAL_PREFIXES for n in names} | {
-                f"value_{n}" for n in names
-            }
-            for n in names:
-                _check_vs_random(r, n)
-                assert -2.0 <= r[f"value_{n}"] <= 2.0
-
-    # checkpoints: strict loading into the script's networks; the logged
-    # metrics after update num_half - 1 (the num_half-th) and after the last
-    # one are those of the half and full checkpoints
-    obs = jnp.zeros((9,))
-    loaded = {}
-    for net, (cls, to_policy) in networks.items():
-        network = cls(action_dim=2, hidden_dim=H)
-        template = network.init(jax.random.PRNGKey(1), obs)
-        for i in range(NUM_SEEDS):
-            for stage, update in (("half", NUM_HALF - 1), ("full", NUM_UPDATES - 1)):
-                path = run_utils.checkpoint_path(run_dir, stage, net, i)
-                params = run_utils.load_params(path, template)
-                loaded[stage, net, i] = params
-                table = np.asarray(to_policy(network.apply, params))
-                record = records[i][update]
-                _assert_metrics_close(record, prefixes[net], policy_metrics(table), 1e-5)
-                expl_key = "exploitability_br" if net == "br" else "exploitability"
-                assert record[expl_key] == pytest.approx(
-                    ke.exploitability_from_policy_array(table), abs=1e-5
-                )
-                assert record[f"value_{VS_RANDOM[name][net]}"] == pytest.approx(
-                    ke.value_vs_random_from_policy_array(table), abs=1e-5
-                )
-            assert _max_diff(loaded["half", net, i], loaded["full", net, i]) > 1e-5
-        wrong = (ActorDiscreteMLP if cls is not ActorDiscreteMLP else QNetworkDiscreteMLP)
-        with pytest.raises(ValueError):
-            run_utils.load_params(
-                run_utils.checkpoint_path(run_dir, "full", net, 0),
-                wrong(action_dim=2, hidden_dim=H).init(jax.random.PRNGKey(1), obs),
-            )
-
-    # the half checkpoint is the networks of the same run stopped after
-    # num_half updates (schedules of the whole run: config is the run's)
-    monkeypatch.setattr(mod, "RESULTS_LOG", run_utils.ResultsLog(str(tmp_path)))
-    keys = jax.random.split(jax.random.PRNGKey(config["seed"]), NUM_SEEDS)
-    train = mod.make_train(config)
-    partial = jax.jit(jax.vmap(functools.partial(train, num_updates=NUM_HALF)))(
-        keys, jnp.arange(NUM_SEEDS)
-    )
-    jax.effects_barrier()
-    assert (np.asarray(partial.update_step) == NUM_HALF).all()
-    for net in networks:
-        params = getattr(partial, attrs[net]).params
-        for i in range(NUM_SEEDS):
-            at_half = jax.tree_util.tree_map(lambda x: np.asarray(x)[i], params)
-            assert _max_diff(loaded["half", net, i], at_half) < 1e-6
-    # its half copy in the runner state is that same state
-    assert _max_diff(partial.half.avg_params, partial.avg_train_state.params) == 0.0
-
-
-def test_rl_no_checkpoints(tmp_path):
-    config = rl_config("kuhn_ppo_nfsp", str(tmp_path))
-    config["save_checkpoints"] = False
-    run_dir = kuhn_ppo_nfsp.run(config)
-    assert _files(run_dir) == {"config.yaml", "results.jsonl"}
-
-
-@pytest.mark.parametrize("name", ["kuhn_ppo_nfsp", "kuhn_pqn_nfsp"])
-def test_rl_compare_off_and_interval(tmp_path, name):
-    """compare=false: no evaluation against random; compare_interval 2: after
-    updates 0, 2 and 4 (the last) of 5."""
-    mod = SCRIPTS[name][0]
-    names = VS_RANDOM[name].values()
-    for compare, interval, evaluated in ((False, 1, set()), (True, 2, {0, 2, 4})):
-        config = rl_config(name, str(tmp_path / f"{compare}"))
-        config.update(compare=compare, compare_interval=interval, eval_interval=3)
-        config["save_checkpoints"] = False
-        records = _by_seed(run_utils.read_results(mod.run(config)), "update_step")
-        for rows in records.values():
-            assert len(rows) == NUM_UPDATES
-            for u, r in enumerate(rows):
-                sampled = {k for k in r if k.endswith("_vs_random") and "value_" not in k}
-                if u in evaluated:
-                    assert sampled == {p + n for p in EVAL_PREFIXES for n in names}
-                    for n in names:
-                        _check_vs_random(r, n)
-                else:
-                    assert not sampled
-                # the exact evaluation: eval_interval 3 and the last update
-                exact = {f"value_{n}" for n in names}
-                assert (exact <= set(r)) == (u in (0, 3, 4)), (u, sorted(r))
 
 
 # ------------------------------------------------------------------ CFR
@@ -567,6 +315,7 @@ def test_rebel_eval_cfr_iters(tmp_path):
     assert not np.allclose(policies[4], policies[6])
 
 
+@pytest.mark.slow
 def test_rebel_run(tmp_path):
     config = rebel_config(str(tmp_path), 4)
     run_dir = kuhn_rebel.run(config)

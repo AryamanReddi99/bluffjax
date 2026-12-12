@@ -1,8 +1,8 @@
 """Final evaluation of NFSP average policies against a ReBeL checkpoint.
 
 For every seed of an NFSP run (the run directory's {stage}/avg_policy_{i}.msgpack,
-NFSP's output strategy after half or all of the updates, see save_checkpoints
-in the NFSP scripts), plays n_deals mirrored deals (each deal from both seats)
+NFSP's output strategy after half or all of the updates, an ActorDiscreteMLP;
+see bluffjax/examples/nfsp_common.py), plays n_deals mirrored deals (each deal from both seats)
 against the ReBeL opponent with test-time search, the same protocol as ReBeL's
 own final evaluation (holdem_rebel.agent.play_match / summarize). The ReBeL
 checkpoint is a value network file of a ReBeL run, e.g.
@@ -25,22 +25,9 @@ from omegaconf import OmegaConf
 from bluffjax import make
 from bluffjax.examples.holdem_rebel.agent import PolicyPlayer, load_rebel, play_match, summarize
 from bluffjax.examples.run_utils import checkpoint_path, load_params
-from bluffjax.networks.mlp import ActorCriticDiscreteMLP, ActorDiscreteMLP
+from bluffjax.networks.mlp import ActorDiscreteMLP
 
 ENV_IDS = {"hul": "texas_limit_holdem", "hunl": "texas_nolimit_holdem"}
-
-
-def avg_network(game: str, algo: str, env, action_dim: int, hidden: int):
-    """The average-policy network exactly as save_checkpoints documents it (for
-    No-Limit, with the chip counts scaled by the env's starting stack)."""
-    base = (ActorCriticDiscreteMLP if algo == "ppo" else ActorDiscreteMLP)(
-        action_dim=action_dim, hidden_dim=hidden
-    )
-    if game == "hunl":
-        from bluffjax.examples.HUNL.hunl_ppo_nfsp import chip_scaled
-
-        return chip_scaled(base, env)
-    return base
 
 
 def main(run_dir: str, rebel_path: str, n_deals: int, batch: int, stage: str = "full") -> None:
@@ -50,15 +37,14 @@ def main(run_dir: str, rebel_path: str, n_deals: int, batch: int, stage: str = "
     env = make(ENV_IDS[game_name], **cfg.get("env_kwargs", {}))
     sample_state, _ = env.reset(jax.random.PRNGKey(0))
     action_dim = int(env.get_avail_actions(sample_state).shape[-1])  # as in the NFSP scripts
-    net = avg_network(game_name, algo, env, action_dim, cfg["fc_dim_size"])
+    net = ActorDiscreteMLP(action_dim=action_dim, hidden_dim=cfg["fc_dim_size"])
     template = net.init(jax.random.PRNGKey(0), jnp.zeros((env.obs_dim,), jnp.float32))
 
     rebel, rebel_params, meta = load_rebel(rebel_path)
     assert meta["game"] == game_name, (meta["game"], game_name)
 
     def sample(params, rng, state, avail):
-        out = net.apply(params, env.obs_from_state(state))
-        logits = out[0] if isinstance(out, tuple) else out
+        logits = net.apply(params, env.obs_from_state(state))
         return jax.random.categorical(rng, jnp.where(avail, logits, -jnp.inf))
 
     player = PolicyPlayer(sample)

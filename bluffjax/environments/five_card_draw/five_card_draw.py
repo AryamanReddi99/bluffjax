@@ -32,7 +32,7 @@ Observation (for the player to act; seat j is the player j places after it,
 seat 0 is itself), 67 + 7 * num_agents floats:
 - [0, 52): own cards (multi-hot).
 - 52: own chips in the pot; 53: the highest chips in the pot of any player
-  (raw chips).
+  (both divided by the starting stack init_chips, so in [0, 1]).
 - [54, 57): stage one-hot (pre-draw betting, draw, post-draw betting).
 - 57 + 6 * j + c: seat j drew c cards (c = 0 to 5). All 0 for a seat that
   hasn't drawn (yet, or because it folded).
@@ -142,7 +142,12 @@ class FiveCardDraw(AECEnv):
         hand = jnp.zeros(self.deck_size, dtype=jnp.float32).at[
             state.agent_cards[current]
         ].set(1.0)
-        chips = jnp.stack([state.chips_in[current], jnp.max(state.chips_in)])
+        chips = (
+            jnp.stack([state.chips_in[current], jnp.max(state.chips_in)]).astype(
+                jnp.float32
+            )
+            / self.init_chips
+        )
         # one_hot of -1 (not drawn) is all zeros
         drawn = jax.nn.one_hot(jnp.roll(state.num_drawn, -current), HAND_SIZE + 1)
         raises = jax.nn.one_hot(
@@ -152,7 +157,7 @@ class FiveCardDraw(AECEnv):
         return jnp.concatenate(
             [
                 hand,
-                chips.astype(jnp.float32),
+                chips,
                 jax.nn.one_hot(state.stage, NUM_STAGES),
                 drawn.reshape(-1),
                 raises.reshape(-1),

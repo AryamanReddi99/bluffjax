@@ -1,34 +1,17 @@
 """Run directory, results log, game metrics and half/full checkpoints of the
-Leduc training scripts (bluffjax/examples/leduc), from tiny CPU runs of their
-main() (Hydra or argparse, exactly as from the command line).
+Leduc CFR and Deep CFR scripts (bluffjax/examples/leduc), from tiny CPU runs
+of their main() (argparse, exactly as from the command line).
 
-For every script:
-- results.jsonl has one record per update (iteration) and seed, with the
-  sample counter, and the exploitability, value against random and game/
-  metrics (game_br/ for NFSP) exactly at the evaluation points; the logged
-  game metrics, exploitability and value against random are those of the
-  networks (tables) saved in the checkpoints, recomputed from the loaded
-  files, so they are metrics of the right policy. The RL scripts also log
-  the evaluation against random of every policy, over exactly
-  compare_episodes complete hands, in every record (compare_interval 1).
-- half/ and full/ hold the documented files, which load strictly into the
-  script's networks; the half checkpoint is the state after exactly
-  half_update_steps(budget) updates of the same run (a run stopped there
-  gives the same networks) and the full one the final state.
-- The rollout statistics of the NFSP scripts have the names shared by every
-  game (episodes_completed, ep_length_avg, return_per_episode[_br]); the
-  output policy's exact evaluation is exploitability / value_vs_random,
-  NFSP's BR adds br. (The self-play PPO / PQN / MMD scripts are checked in
-  bluffjax/tests/test_selfplay.py.)
 - CFR and Deep CFR evaluate after iteration 1, every eval_interval, at the
   half point and at the end, and have the flags, config.yaml and wandb names
-  shared with the Kuhn scripts and the RL scripts.
+  shared with the Kuhn scripts and the RL scripts; the logged game metrics
+  are those of the saved policies.
+(The self-play PPO / PQN / MMD scripts are checked in
+bluffjax/tests/test_selfplay.py, the NFSP ones in bluffjax/tests/test_nfsp.py.)
 """
 
-import functools
 import glob
 import os
-import sys
 
 import yaml
 
@@ -36,97 +19,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from omegaconf import OmegaConf
 
-from bluffjax import make
-from bluffjax.examples.leduc import (
-    leduc_cfr,
-    leduc_deep_cfr,
-    leduc_ppo_nfsp,
-    leduc_pqn_nfsp,
-)
-from bluffjax.examples.run_utils import ResultsLog, load_params, read_results
+from bluffjax.examples.leduc import leduc_cfr, leduc_deep_cfr
+from bluffjax.examples.run_utils import load_params, read_results
 from bluffjax.metrics.leduc_holdem import TOTAL_NAMES, log_metrics
-from bluffjax.networks.mlp import (
-    ActorCriticDiscreteMLP,
-    ActorDiscreteMLP,
-    QNetworkDiscreteMLP,
-)
 from bluffjax.utils.game_utils import leduc_exploitability as leduc
-from bluffjax.utils.paths import register_resolvers
-
-U = 6  # updates; half after 3
-EVAL_UPDATES = {0, 2, 4, 5}  # eval_interval 2 and the last update
-HIDDEN = 16
-COMPARE_EPISODES = 6
-EVAL_PREFIXES = (
-    "win_rate_", "loss_rate_", "draw_rate_", "win_rate_decided_", "avg_return_",
-    "avg_episode_length_",
-)
-# checkpoint name -> name of its evaluation against random (and value_<name>)
-VS_RANDOM = {"avg_policy": "vs_random", "br": "br_vs_random"}
-# rollout statistics of every update (names shared with the other games)
-NFSP_STATS = {"episodes_completed", "ep_length_avg", "return_per_episode",
-              "return_per_episode_br"}
-
-
-def _greedy(apply):
-    return lambda params: np.asarray(
-        leduc.policy_array_from_qnetwork(apply, params, leduc._INFOSET_LIST)
-    )
-
-
-def _softmax(apply):
-    return lambda params: np.asarray(
-        leduc.policy_array_from_network(apply, params, leduc._INFOSET_LIST)
-    )
-
-
-AC = ActorCriticDiscreteMLP(3, HIDDEN)
-ACTOR = ActorDiscreteMLP(3, HIDDEN)
-QNET = QNetworkDiscreteMLP(3, HIDDEN)
-# script -> (module, {checkpoint name: (network, policy fn, logged prefix,
-# train-state attribute of the final runner state, half attribute)})
-SCRIPTS = {
-    "leduc_ppo_nfsp": (leduc_ppo_nfsp, {
-        "avg_policy": (AC, _softmax(AC.apply), "game", "avg_train_state", "avg_params"),
-        "br": (AC, _softmax(AC.apply), "game_br", "br_train_state", "br_params"),
-    }),
-    "leduc_pqn_nfsp": (leduc_pqn_nfsp, {
-        "avg_policy": (
-            ACTOR, _softmax(lambda p, o: (ACTOR.apply(p, o), None)), "game",
-            "avg_train_state", "avg_params",
-        ),
-        "br": (QNET, _greedy(QNET.apply), "game_br", "br_train_state", "br_params"),
-    }),
-}
-
-
-def _run_hydra_main(mod, monkeypatch, tmp_path, name):
-    register_resolvers()
-    steps = 8 * 8  # envs x steps per update
-    overrides = [
-        "wandb=False", "num_seeds=2", f"num_timesteps={U * steps}", "num_envs=8",
-        "num_steps_per_env_per_update=8", "num_epochs=1", "num_minibatches=2",
-        f"fc_dim_size={HIDDEN}", "eval_interval=2", f"save_dir={tmp_path}/runs",
-        f"hydra.run.dir={tmp_path}/hydra", "save_checkpoints=true", "seed=0",
-        # large enough that every update moves the networks
-        "lr=1e-3", "anneal_lr=true",
-        "compare=true", f"compare_episodes={COMPARE_EPISODES}", "compare_interval=1",
-    ]
-    overrides += [
-        "sl_reservoir_capacity=64", "sl_batch_size=8", "sl_num_steps_per_update=2",
-        "sl_lr=1e-3", "anticipatory_eta=0.1",
-    ]
-    if name == "leduc_pqn_nfsp":
-        # Leduc's config uses RAdam, whose warm-up barely moves the networks in
-        # a run of 6 updates; Adam keeps the half and full checkpoints apart.
-        overrides += ["br_optimizer=adam"]
-    monkeypatch.setattr(sys, "argv", [f"{name}.py", *overrides])
-    mod.main()
-    jax.effects_barrier()
-    (run_dir,) = glob.glob(f"{tmp_path}/runs/{name}_*")
-    return run_dir
 
 
 def _max_diff(a, b):
@@ -150,112 +47,6 @@ def _assert_logged(record, prefix, policy):
             assert np.isnan(got), key
         else:
             assert got == pytest.approx(want, rel=1e-5, abs=1e-6), key
-
-
-@pytest.mark.parametrize("name", list(SCRIPTS))
-def test_rl_script_run(monkeypatch, tmp_path, name):
-    mod, nets = SCRIPTS[name]
-    run_dir = _run_hydra_main(mod, monkeypatch, tmp_path, name)
-    config = OmegaConf.to_container(OmegaConf.load(os.path.join(run_dir, "config.yaml")))
-    assert config["run_dir"] == run_dir
-    assert (config["num_update_steps"], config["half_update_steps"]) == (U, 3)
-
-    # results.jsonl: one record per update and seed, eval metrics when due
-    records = read_results(run_dir)
-    prefixes = sorted({p for _, _, p, _, _ in nets.values()})
-    for i in range(2):
-        rows = [r for r in records if r["seed_index"] == i]
-        assert [r["update_step"] for r in rows] == list(range(U))
-        assert [r["env_steps"] for r in rows] == [64 * (u + 1) for u in range(U)]
-        names = {VS_RANDOM[n] for n in nets}
-        stats = NFSP_STATS
-        exact = {"exploitability", "exploitability_br"}
-        for u, row in enumerate(rows):
-            assert stats <= set(row)
-            assert 2.0 <= row["ep_length_avg"] <= 8.0 and row["episodes_completed"] > 0
-            game_keys = {k for k in row if k.split("/")[0] in ("game", "game_br")}
-            value_keys = {
-                k for k in row if k.startswith("value_") and k.endswith("_vs_random")
-            }
-            if u in EVAL_UPDATES:
-                assert game_keys == {f"{p}/{n}" for p in prefixes for n in TOTAL_NAMES}
-                assert {k for k in row if k.startswith("exploitability")} == exact
-                assert value_keys == {f"value_{n}" for n in names}
-            else:
-                assert not game_keys
-                assert not any(k.startswith("exploitability") for k in row)
-                assert not value_keys
-            # the evaluation against random, every update: COMPARE_EPISODES
-            # complete hands per policy
-            sampled = {k for k in row if k.endswith("_vs_random")} - value_keys
-            assert sampled == {p + n for p in EVAL_PREFIXES for n in names}
-            for n in names:
-                win, loss, draw = (row[f"{k}_rate_{n}"] for k in ("win", "loss", "draw"))
-                assert win + loss + draw == pytest.approx(1.0)
-                for rate in (win, loss, draw):
-                    k = rate * COMPARE_EPISODES
-                    assert k == pytest.approx(round(k), abs=1e-4)
-                assert 2.0 <= row[f"avg_episode_length_{n}"] <= 8.0
-                assert abs(row[f"avg_return_{n}"]) <= 13.0  # at most 13 chips a hand
-
-    # checkpoints: the documented files, loading strictly into the networks
-    expected = {"config.yaml", "results.jsonl"} | {
-        f"{stage}/{n}_{i}.msgpack" for stage in ("half", "full") for n in nets for i in range(2)
-    }
-    found = {
-        os.path.relpath(os.path.join(d, f), run_dir)
-        for d, _, files in os.walk(run_dir) for f in files
-    }
-    assert found == expected
-    env = make("leduc_holdem")
-    obs = jnp.zeros((env.obs_dim,))
-    loaded = {
-        (stage, n, i): load_params(
-            os.path.join(run_dir, stage, f"{n}_{i}.msgpack"),
-            net.init(jax.random.PRNGKey(7), obs),
-        )
-        for stage in ("half", "full") for n, (net, *_) in nets.items() for i in range(2)
-    }
-    wrong = ActorCriticDiscreteMLP(3, 2 * HIDDEN).init(jax.random.PRNGKey(0), obs)
-    with pytest.raises(ValueError):
-        load_params(os.path.join(run_dir, "full", f"{next(iter(nets))}_0.msgpack"), wrong)
-
-    # the logged game metrics are those of the saved networks: the half
-    # checkpoint (after 3 updates) is what update 2 evaluated, the full one
-    # what the last update evaluated
-    for i in range(2):
-        rows = {r["update_step"]: r for r in records if r["seed_index"] == i}
-        for n, (_, policy_fn, prefix, _, _) in nets.items():
-            for row, stage in ((rows[2], "half"), (rows[U - 1], "full")):
-                policy = policy_fn(loaded[stage, n, i])
-                _assert_logged(row, prefix, policy)
-                assert row[f"value_{VS_RANDOM[n]}"] == pytest.approx(
-                    leduc.value_vs_random_from_policy_array(policy, leduc._KEY_TO_IDX),
-                    abs=1e-5,
-                )
-            _assert_different(loaded["half", n, i], loaded["full", n, i])
-
-    # the same run stopped after 3 updates has the half networks, and all U
-    # updates give the full ones (same seeds as main: split(PRNGKey(seed)))
-    monkeypatch.setattr(mod, "RESULTS_LOG", ResultsLog(str(tmp_path), []))
-    train = mod.make_train(dict(config))
-    keys = jax.random.split(jax.random.PRNGKey(config["seed"]), 2)
-    seeds = jnp.arange(2)
-    for n_updates, stage in ((3, "half"), (U, "full")):
-        state = jax.jit(jax.vmap(functools.partial(train, num_updates=n_updates)))(
-            keys, seeds
-        )
-        jax.effects_barrier()
-        for n, (_, _, _, attr, half_attr) in nets.items():
-            params = getattr(state, attr).params
-            for i in range(2):
-                one = jax.tree_util.tree_map(lambda x: x[i], params)
-                _assert_same(loaded[stage, n, i], one)
-            if stage == "full":  # the runner state's half copy is the same
-                half = getattr(state.half, half_attr)
-                for i in range(2):
-                    one = jax.tree_util.tree_map(lambda x: x[i], half)
-                    _assert_same(loaded["half", n, i], one)
 
 
 def test_cfr_run(tmp_path):

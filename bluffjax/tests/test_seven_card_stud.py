@@ -1,4 +1,6 @@
-"""7-Card Stud: rules, observation and seat neutrality, and the NFSP training helpers.
+"""7-Card Stud: rules, observation and seat neutrality, and the training targets
+(selfplay_common.per_player_gae, per_player_q_lambda_targets) and strict
+checkpoint loading (run_utils.load_params).
 
 RefStud below is a plain-Python model of the game (deal, order of play,
 betting, payoffs and observation). Random rollouts of the env are replayed
@@ -863,23 +865,20 @@ def test_payoffs_are_net_chips():
     np.testing.assert_array_equal(total, want)
 
 
-# ---------------------------------------------------------------- NFSP scripts
+# ---------------------------------------------------------------- training code
 
 
-def _script(name):
-    for dep in ("distrax", "optax", "hydra", "wandb"):
+@pytest.fixture(scope="module")
+def sc():
+    """The training code needs the `baselines` extra (distrax, optax, hydra)."""
+    for dep in ("distrax", "optax", "hydra"):
         pytest.importorskip(dep)
-    return importlib.import_module(f"bluffjax.examples.seven_card_stud.{name}")
+    return importlib.import_module("bluffjax.examples.selfplay_common")
 
 
-@pytest.fixture(scope="module")
-def ppo_nfsp():
-    return _script("seven_card_stud_ppo_nfsp")
-
-
-@pytest.fixture(scope="module")
-def pqn_nfsp():
-    return _script("seven_card_stud_pqn_nfsp")
+def _not_truncated(rewards):
+    """(T, N, P) truncation flags of a rollout without horizon cut-offs."""
+    return jnp.zeros(np.shape(rewards), dtype=bool)
 
 
 def _own_decisions(players, rewards, dones, t):
@@ -959,11 +958,11 @@ CRAFTED = dict(
 )
 
 
-def test_per_player_gae_crafted(ppo_nfsp):
+def test_per_player_gae_crafted(sc):
     c = CRAFTED
-    adv, targets, valid = ppo_nfsp.per_player_gae(
+    adv, targets, valid = sc.per_player_gae(
         jnp.asarray(c["values"]), jnp.asarray(c["rewards"]), jnp.asarray(c["dones"]),
-        jnp.asarray(c["players"]), jnp.asarray(c["last_value"]),
+        _not_truncated(c["rewards"]), jnp.asarray(c["players"]), jnp.asarray(c["last_value"]),
         jnp.asarray(c["last_player"]), 1.0, 0.5,
     )
     # t=0: hand ends at t=3 before p0 acts again: R = 0.5 - 1, A = R - V = -1.5
@@ -979,13 +978,13 @@ def test_per_player_gae_crafted(ppo_nfsp):
     np.testing.assert_array_equal(np.asarray(valid)[:, 0], [1, 1, 1, 1, 1, 1, 0, 0])
 
 
-def test_per_player_q_lambda_crafted(pqn_nfsp):
+def test_per_player_q_lambda_crafted(sc):
     c = CRAFTED
     traces = np.full((8, 1), 0.5, dtype=np.float32)
     traces[2] = 0.25
-    targets, valid = pqn_nfsp.per_player_q_lambda_targets(
+    targets, valid = sc.per_player_q_lambda_targets(
         jnp.asarray(c["values"]), jnp.asarray(c["rewards"]), jnp.asarray(c["dones"]),
-        jnp.asarray(c["players"]), jnp.asarray(traces), jnp.asarray(c["last_value"]),
+        _not_truncated(c["rewards"]), jnp.asarray(c["players"]), jnp.asarray(traces), jnp.asarray(c["last_value"]),
         jnp.asarray(c["last_player"]), 1.0,
     )
     # t=1: next own decision t=2 (trace 0.25): 0 + 0.75 * q_2 + 0.25 * G_2 = 2.75
@@ -1023,7 +1022,7 @@ def _stud_rollout(n, envs, steps, seed):
 
 
 @pytest.mark.parametrize("n", (2, 3, 6))
-def test_nfsp_targets_match_brute_force_on_stud_rollouts(ppo_nfsp, pqn_nfsp, n):
+def test_targets_match_brute_force_on_stud_rollouts(sc, n):
     players, rewards, dones, last_player = _stud_rollout(n, 48, 96, seed=n)
     assert dones.any() and (players[1:] == players[:-1]).any()  # same player twice
     rng = np.random.default_rng(n)
@@ -1031,9 +1030,10 @@ def test_nfsp_targets_match_brute_force_on_stud_rollouts(ppo_nfsp, pqn_nfsp, n):
     last_value = rng.normal(size=last_player.shape).astype(np.float32)
     traces = np.where(rng.random(players.shape) < 0.5, 0.9, 0.0).astype(np.float32)
     gamma, lam = 0.99, 0.95
-    adv, targets, valid = ppo_nfsp.per_player_gae(
-        *map(jnp.asarray, (values, rewards, dones, players, last_value, last_player)),
-        gamma, lam,
+    truncated = _not_truncated(rewards)
+    adv, targets, valid = sc.per_player_gae(
+        jnp.asarray(values), jnp.asarray(rewards), jnp.asarray(dones), truncated,
+        *map(jnp.asarray, (players, last_value, last_player)), gamma, lam,
     )
     ref_adv, ref_targets, ref_valid = reference_gae(
         values, rewards, dones, players, last_value, last_player, gamma, lam
@@ -1044,9 +1044,9 @@ def test_nfsp_targets_match_brute_force_on_stud_rollouts(ppo_nfsp, pqn_nfsp, n):
     # at the cut-off only the player to act can bootstrap
     assert (~ref_valid).any()
 
-    q_targets, q_valid = pqn_nfsp.per_player_q_lambda_targets(
-        *map(jnp.asarray, (values, rewards, dones, players, traces, last_value, last_player)),
-        gamma,
+    q_targets, q_valid = sc.per_player_q_lambda_targets(
+        jnp.asarray(values), jnp.asarray(rewards), jnp.asarray(dones), truncated,
+        *map(jnp.asarray, (players, traces, last_value, last_player)), gamma,
     )
     ref_q, ref_q_valid = reference_q_lambda(
         values, rewards, dones, players, traces, last_value, last_player, gamma
@@ -1055,103 +1055,26 @@ def test_nfsp_targets_match_brute_force_on_stud_rollouts(ppo_nfsp, pqn_nfsp, n):
     np.testing.assert_allclose(np.asarray(q_targets), ref_q, rtol=1e-5, atol=1e-5)
 
 
-@pytest.mark.parametrize("script", ("seven_card_stud_ppo_nfsp", "seven_card_stud_pqn_nfsp"))
-def test_reservoir_is_algorithm_r(script):
-    """Batched reservoir_append equals Algorithm R run item by item with the
-    same random draws, while filling and after the buffer is full."""
-    mod = _script(script)
-    capacity, batch = 50, 40
-    buffer = mod.SLBufferState(
-        obs=jnp.zeros((capacity, 3), jnp.float16),
-        action_mask=jnp.zeros((capacity, 4), bool),
-        action=jnp.full((capacity,), -1, jnp.int32),
-        seen=jnp.int32(0),
-        size=jnp.int32(0),
-    )
-    ref = np.full(capacity, -1)
-    seen = collisions = 0
-    rng = np.random.default_rng(0)
-    for i in range(8):
-        key = jax.random.PRNGKey(i)
-        valid = rng.random(batch) < 0.7
-        items = np.arange(i * batch, (i + 1) * batch, dtype=np.int32)
-        obs = np.stack([items, items, items], -1).astype(np.float16) % 1024
-        buffer = mod.reservoir_append(
-            buffer, jnp.asarray(obs), jnp.ones((batch, 4), bool), jnp.asarray(items),
-            jnp.asarray(valid), key,
-        )
-        # the draws reservoir_append makes: j ~ U{0..k} for the k-th valid item
-        k = seen + np.cumsum(valid) - valid
-        j = np.asarray(jax.random.randint(key, (batch,), 0, jnp.asarray(k) + 1, dtype=jnp.int32))
-        written = []
-        for item, v, jj in zip(items, valid, j):
-            if not v:
-                continue
-            if seen < capacity:
-                ref[seen] = item
-            elif jj < capacity:
-                ref[jj] = item
-                written.append(jj)
-            seen += 1
-        collisions += len(written) - len(set(written))
-        np.testing.assert_array_equal(np.asarray(buffer.action), ref)
-        np.testing.assert_array_equal(np.asarray(buffer.obs[:, 0]), (ref % 1024) * (ref >= 0))
-        assert int(buffer.seen) == seen and int(buffer.size) == min(seen, capacity)
-    assert seen > 3 * capacity
-    assert collisions > 0  # items of one batch replacing the same slot: the latest wins
-
-
-@pytest.mark.parametrize("script", ("seven_card_stud_ppo_nfsp", "seven_card_stud_pqn_nfsp"))
-def test_br_mode_is_drawn_once_per_hand(script):
-    """Each player's BR/average-policy choice stays fixed for a whole hand and
-    is redrawn (BR with probability eta) when a new hand starts."""
-    mod = _script(script)
-    n, envs, steps, eta = 3, 256, 200, 0.3
-    env = make("seven_card_stud", num_agents=n)
-    state, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(0), envs))
-    mode = jax.random.bernoulli(jax.random.PRNGKey(1), eta, (envs, n))
-
-    def one(carry, key):
-        state, mode = carry
-        k_action, k_step, k_mode = jax.random.split(key, 3)
-        avail = jax.vmap(env.get_avail_actions)(state)
-        action = jax.random.categorical(k_action, jnp.where(avail, 0.0, -jnp.inf))
-        nxt, _, _, _, done, _ = jax.vmap(env.step)(jax.random.split(k_step, envs), state, action)
-        return (nxt, mod.redraw_br_mode(k_mode, mode, done, eta)), (mode, done)
-
-    _, (modes, dones) = jax.lax.scan(
-        one, (state, mode), jax.random.split(jax.random.PRNGKey(2), steps)
-    )
-    modes, dones = np.asarray(modes), np.asarray(dones)
-    same = np.all(modes[1:] == modes[:-1], axis=-1)
-    assert np.all(same[~dones[:-1]])  # constant within a hand
-    new_hand_modes = modes[1:][dones[:-1]]
-    assert len(new_hand_modes) > 1000
-    assert abs(new_hand_modes.mean() - eta) < 0.03
-    assert not np.all(same[dones[:-1]])  # and redrawn between hands
-
-
-@pytest.mark.parametrize("script", ("seven_card_stud_ppo_nfsp", "seven_card_stud_pqn_nfsp"))
-def test_load_params_is_strict(script, tmp_path):
+def test_load_params_is_strict(sc, tmp_path):
     from flax import serialization
 
+    from bluffjax.examples.run_utils import load_params
     from bluffjax.networks.mlp import ActorDiscreteMLP, QNetworkDiscreteMLP
 
-    mod = _script(script)
     obs = jnp.zeros((76 + 262 * 2,))
     actor = ActorDiscreteMLP(action_dim=4, hidden_dim=8).init(jax.random.PRNGKey(0), obs)
     q_net = QNetworkDiscreteMLP(action_dim=4, hidden_dim=8).init(jax.random.PRNGKey(0), obs)
     path = tmp_path / "actor.msgpack"
     path.write_bytes(serialization.to_bytes(actor))
-    loaded = mod.load_params(str(path), actor)
+    loaded = load_params(str(path), actor)
     assert jax.tree_util.tree_all(jax.tree_util.tree_map(lambda a, b: jnp.all(a == b), loaded, actor))
     with pytest.raises(ValueError):  # a Q-network file as an actor
         q_path = tmp_path / "q.msgpack"
         q_path.write_bytes(serialization.to_bytes(q_net))
-        mod.load_params(str(q_path), actor)
+        load_params(str(q_path), actor)
     with pytest.raises(ValueError):  # a seed axis / another observation size
         seeds = jax.tree_util.tree_map(lambda x: jnp.stack([x, x]), actor)
         path.write_bytes(serialization.to_bytes(seeds))
-        mod.load_params(str(path), actor)
+        load_params(str(path), actor)
     with pytest.raises(FileNotFoundError):
-        mod.load_params(str(tmp_path / "missing.msgpack"), actor)
+        load_params(str(tmp_path / "missing.msgpack"), actor)

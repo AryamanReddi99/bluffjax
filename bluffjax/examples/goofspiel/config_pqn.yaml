@@ -1,13 +1,12 @@
 # Self-play PQN for Goofspiel (goofspiel_pqn.py). 1e8 env samples per seed
 # (1525 updates of 1024 envs x 64 steps), 5 seeds. Every env step is one
 # decision of each of the num_agents players. The Q-learner's settings are
-# PQN-NFSP's best response (config_pqn_nfsp_leduc_best.yaml, the Leduc push's
-# best PQN-NFSP).
+# PQN-NFSP's best response (config_pqn_nfsp.yaml).
 num_timesteps: 1e8
 num_envs: 1024
 num_steps_per_env_per_update: 64
 num_epochs: 4
-num_minibatches: 32  # PQN-NFSP's Leduc best: more, smaller Q updates
+num_minibatches: 32  # as PQN-NFSP: more, smaller Q updates
 
 lr: 2.5e-4
 lr_final_frac: 0.1  # linear decay to lr * lr_final_frac over all gradient steps

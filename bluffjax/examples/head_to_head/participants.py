@@ -29,12 +29,10 @@ Policy(kind, act, probs, params):
     params: the checkpoint's pytree (() for Heuristic and Random).
 
 Methods (METHODS, in the order of the tables):
-    PPO-NFSP  NFSP's average policy avg_policy_{i} (*_ppo_nfsp.py), an
-              ActorCriticDiscreteMLP; softmax of the logits over the legal
-              actions
-    PQN-NFSP  avg_policy_{i} (*_pqn_nfsp.py), an ActorDiscreteMLP; the same
-              (both wrapped in the scripts' chip_scaled in 5-Card Draw and
-              No-Limit Hold'em)
+    PPO-NFSP  NFSP's average policy avg_policy_{i} (nfsp_common.PPONFSP),
+              an ActorDiscreteMLP; softmax of the logits over the legal
+              actions (NFSP.eval_act)
+    PQN-NFSP  avg_policy_{i} (nfsp_common.PQNNFSP); the same
     PPO       policy_{i} (ppo_common.PPO): PPO.eval_act, softmax sampling
     PQN       q_network_{i} (pqn_common.PQN): PQN.eval_act, greedy over the
               legal actions (ties to the first), as its evaluation plays
@@ -57,7 +55,7 @@ from bluffjax.examples.ppo_common import PPO
 from bluffjax.examples.pqn_common import PQN
 from bluffjax.examples.rnad_common import RNaDNetwork
 from bluffjax.examples.run_utils import checkpoint_path, load_params
-from bluffjax.networks.mlp import ActorCriticDiscreteMLP, ActorDiscreteMLP
+from bluffjax.networks.mlp import ActorDiscreteMLP
 from bluffjax.utils.typing import BoolArray, FloatArray, IntArray, PRNGKeyArray
 
 
@@ -123,27 +121,9 @@ def _identity(out):
 # =============================================================================
 
 
-def _nfsp_network(cls, config: dict, env):
-    network = cls(action_dim=num_actions(env), hidden_dim=config["fc_dim_size"])
-    if config["env_name"] == "five_card_draw":
-        from bluffjax.examples.five_card_draw.five_card_draw_ppo_nfsp import chip_scaled
-
-        return chip_scaled(network, env)
-    if config["env_name"] == "hunl":
-        from bluffjax.examples.HUNL.hunl_ppo_nfsp import chip_scaled
-
-        return chip_scaled(network, env)
-    return network
-
-
-def load_ppo_nfsp(run_dir, config, env, stage, seed_index) -> Policy:
-    network = _nfsp_network(ActorCriticDiscreteMLP, config, env)
-    params = _load(network, run_dir, stage, "avg_policy", seed_index, env)
-    return logits_policy(network, _first, params)
-
-
-def load_pqn_nfsp(run_dir, config, env, stage, seed_index) -> Policy:
-    network = _nfsp_network(ActorDiscreteMLP, config, env)
+def load_nfsp(run_dir, config, env, stage, seed_index) -> Policy:
+    """avg_policy_{i} of a PPO-NFSP or PQN-NFSP run (nfsp_common.py)."""
+    network = ActorDiscreteMLP(action_dim=num_actions(env), hidden_dim=config["fc_dim_size"])
     params = _load(network, run_dir, stage, "avg_policy", seed_index, env)
     return logits_policy(network, _identity, params)
 
@@ -186,8 +166,8 @@ def load_rnad(run_dir, config, env, stage, seed_index) -> Policy:
 
 
 METHODS: dict[str, Method] = {
-    "PPO-NFSP": Method("ppo_nfsp", load_ppo_nfsp),
-    "PQN-NFSP": Method("pqn_nfsp", load_pqn_nfsp),
+    "PPO-NFSP": Method("ppo_nfsp", load_nfsp),
+    "PQN-NFSP": Method("pqn_nfsp", load_nfsp),
     "PPO": Method("ppo", _algorithm_loader(PPO, "policy")),
     "PQN": Method("pqn", _algorithm_loader(PQN, "q_network")),
     "MMD": Method("mmd", _algorithm_loader(MMD, "policy")),

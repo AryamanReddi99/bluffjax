@@ -15,8 +15,9 @@ from bluffjax.examples.head_to_head import holdem as H
 from bluffjax.examples.holdem_rebel import cards as C
 from bluffjax.examples.holdem_rebel import game as G
 from bluffjax.examples.holdem_rebel.agent import RebelPlayer, save_checkpoint
-from bluffjax.examples.holdem_rebel.eval_nfsp import ENV_IDS, avg_network
+from bluffjax.examples.holdem_rebel.eval_nfsp import ENV_IDS
 from bluffjax.examples.run_utils import save_params
+from bluffjax.networks.mlp import ActorDiscreteMLP
 
 GAMES = ["hul", "hunl"]
 HIDDEN = 16
@@ -31,15 +32,16 @@ def _action_dim(env):
     return int(env.get_avail_actions(st).shape[-1])
 
 
-def _net_params(game, kind, env, key):
-    net = avg_network(game, kind, env, _action_dim(env), HIDDEN)
+def _net_params(env, key):
+    """The average policy of both NFSP methods, an ActorDiscreteMLP."""
+    net = ActorDiscreteMLP(action_dim=_action_dim(env), hidden_dim=HIDDEN)
     return net, net.init(key, jnp.zeros((env.obs_dim,), jnp.float32))
 
 
-def _call_params(game, kind, env):
+def _call_params(game, env):
     """Average-network params that always check/call: zero weights, output
     bias favouring env action 0 (call / check-call), then 3 (Limit check)."""
-    net, params = _net_params(game, kind, env, jax.random.PRNGKey(0))
+    net, params = _net_params(env, jax.random.PRNGKey(0))
     a = _action_dim(env)
     bias = np.zeros(a, np.float32)
     bias[0] = 200.0
@@ -48,9 +50,9 @@ def _call_params(game, kind, env):
     return jax.tree.map(lambda x: jnp.asarray(bias) if x.shape == (a,) else jnp.zeros_like(x), params)
 
 
-def _pool(env, game, members):
-    """A Pool of PQN-style networks (one group) plus Random."""
-    net = avg_network(game, "pqn", env, _action_dim(env), HIDDEN)
+def _pool(env, members):
+    """A Pool of average-policy networks (one group) plus Random."""
+    net, _ = _net_params(env, jax.random.PRNGKey(0))
     stack = jax.tree.map(lambda *x: jnp.stack(x), *members)
     player = H.PoolPlayer(env, [net])
     return H.Pool(player, (stack,), {})
@@ -62,8 +64,8 @@ def test_mirrored_deals_reuse_the_deal(game):
     deal, so A's rewards from the two seats of a deal are exact opposites;
     with random players they are not (independent action randomness)."""
     env = _env(game)
-    call = _call_params(game, "pqn", env)
-    pool = _pool(env, game, [call])  # member 0 = always call, member 1 = Random
+    call = _call_params(game, env)
+    pool = _pool(env, [call])  # member 0 = always call, member 1 = Random
     rgame = G.make_game(game)
     m = H.Matcher(env, rgame, pool, None, [], n_deals=16)
     r = m.play(H.Side("pool"), H.Side("pool"), [0, 0, 0], [0, 0, 0], 3, jax.random.PRNGKey(1))
@@ -81,10 +83,10 @@ def test_pool_player_samples_each_members_policy(game):
     """Hand h is played by member idx[h]: the same actions as sampling that
     network's masked softmax with the same keys (Random: uniform legal)."""
     env = _env(game)
-    nets_params = [_net_params(game, "pqn", env, jax.random.PRNGKey(s)) for s in range(3)]
+    nets_params = [_net_params(env, jax.random.PRNGKey(s)) for s in range(3)]
     net = nets_params[0][0]
     members = [p for _, p in nets_params]
-    pool = _pool(env, game, members)
+    pool = _pool(env, members)
     n = 64
     states, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(3), n))
     avail = jax.vmap(env.get_avail_actions)(states)
@@ -126,7 +128,7 @@ def _fake_runs(root, game, num_seeds=2, rebel_seeds=(0, 1)):
                             "env_kwargs": {"num_agents": 2}}, f)
         for s, stage in enumerate(("half", "full")):
             for i in range(num_seeds):
-                _, p = _net_params(game, kind, env, jax.random.PRNGKey(100 * s + i))
+                _, p = _net_params(env, jax.random.PRNGKey(100 * s + i))
                 save_params(run, stage, "avg_policy", p, i)
     rgame = G.make_game(game)
     player = RebelPlayer(rgame, hidden_dim=8, num_layers=1, cfr_iters=2)
@@ -166,6 +168,7 @@ def test_checkpoint_pairs():
     assert len(pairs) == 6 + 3 + 3 + 1
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("game", GAMES)
 def test_end_to_end(game, tmp_path):
     """A full matrix on fake runs (2 seeds, tiny ReBeL networks, 2 deals per pair)."""

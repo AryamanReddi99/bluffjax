@@ -1,15 +1,16 @@
 """
-Self-play training shared by the single-network self-play algorithms of
-bluffjax/examples: PPO (ppo_common.py), PQN (pqn_common.py) and magnetic
-mirror descent (mmd_common.py). An algorithm module defines the network, how
-it acts and how it learns from a rollout; this module does everything else,
-for any game:
+Self-play training shared by the self-play algorithms of bluffjax/examples:
+PPO (ppo_common.py), PQN (pqn_common.py), magnetic mirror descent
+(mmd_common.py) and NFSP with a PPO or PQN best response (nfsp_common.py). An
+algorithm module defines the network, how it acts and how it learns from a
+rollout; this module does everything else, for any game:
 
-- One network plays every seat. In a turn-based game (AECEnv) the player to
+- One network plays every seat (NFSP: one best response and one average
+  policy, mixed per player and game by Algorithm.act_in_game). In a turn-based game (AECEnv) the player to
   act decides at every step; in a simultaneous-move game (ParallelEnv) every
   player decides at every step. Each player's decisions are credited with its
   own rewards (per_player_gae / per_player_q_lambda_targets for AECEnv,
-  parallel_nfsp_common.per_agent_gae / per_agent_q_lambda_targets for
+  per_agent_gae / per_agent_q_lambda_targets for
   ParallelEnv), so the same code runs any number of players; partners in a
   team game are paid their team's reward by the env and need nothing more. A
   game the env cuts off at its horizon (done without absorbing) has no known
@@ -32,8 +33,12 @@ for any game:
   random legal play (compare: compare_episodes complete games every
   compare_interval updates and after the last one, *_vs_random); the
   step-based game metrics of every update's self-play rollout (game/, for
-  the games of bluffjax.metrics.make_metrics). The evaluation uses its own
-  random stream (kuhn_leduc_eval.eval_key): training doesn't depend on it.
+  the games of bluffjax.metrics.make_metrics; one prefix per group of
+  Algorithm.metric_groups). The evaluated policy is Algorithm.eval_params;
+  Algorithm.exact_extra and vs_random_extra add further policies under their
+  own prefix or name (NFSP: the average policy, plus br_exploitability and
+  *_br_vs_random of the best response). The evaluation uses its own random
+  stream (kuhn_leduc_eval.eval_key): training doesn't depend on it.
 
 Run directory {save_dir}/{job_type}_{timestamp}/ (run_utils.make_run_dir):
     config.yaml              resolved config, with num_update_steps and
@@ -73,13 +78,11 @@ from bluffjax.environments.env import AECEnv, ParallelEnv
 from bluffjax.environments.leduc_holdem.leduc_holdem import MAX_ACTIONS_PER_ROUND
 from bluffjax.environments.werewolf.werewolf import WEREWOLF
 from bluffjax.examples.kuhn_leduc_eval import eval_key, vs_random_metrics
-from bluffjax.examples.parallel_nfsp_common import (
+from bluffjax.examples.eval_common import (
     EvalResult,
     eval_metrics,
     evaluate_goofspiel,
     evaluate_kemps,
-    per_agent_gae,
-    per_agent_q_lambda_targets,
     print_final_evals,
     rotating_seats,
     sample_random_legal,
@@ -98,6 +101,7 @@ from bluffjax.metrics.kemps import step_order
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE
 from bluffjax.utils.game_utils import kuhn_exploitability as KE
 from bluffjax.utils.game_utils import leduc_exploitability as LE
+from bluffjax.utils.game_utils.leduc_br_gap import br_gap_metrics
 from bluffjax.utils.paths import REPO_ROOT
 from bluffjax.utils.typing import BoolArray, FloatArray, IntArray, PRNGKeyArray
 
@@ -121,12 +125,17 @@ class ExactEval(NamedTuple):
         due; host_metrics(probs as float64 numpy) -> {name: float}, computed
         in the logging callback when due. A game has one of them.
     Both return exploitability and value_vs_random among their metrics.
+    br_gap(avg, br, eta) -> {name: float}, on the host: the exact quality of
+        a learned best response br against the average policy avg and
+        against their per-hand mixture (NFSP's log_br_gap); None if the game
+        has none.
     """
 
     tables: Any
     inputs: Callable[[Any], tuple[FloatArray, BoolArray]]
     device_metrics: Callable[[Any, FloatArray], dict] | None
     host_metrics: Callable[[np.ndarray], dict] | None
+    br_gap: Callable[[np.ndarray, np.ndarray, float], dict] | None = None
 
 
 class Game(NamedTuple):
@@ -181,7 +190,8 @@ def kuhn_game(config: dict) -> Game:
 def leduc_game(config: dict) -> Game:
     """Leduc Hold'em: exploitability, value against random and the behaviour
     metrics (bluffjax.metrics.leduc_holdem) of the table at every infoset,
-    computed on the host. Chips per hand."""
+    computed on the host, and the best-response gaps of
+    bluffjax/utils/game_utils/leduc_br_gap.py. Chips per hand."""
     env = make("leduc_holdem", **config["env_kwargs"])
     if env.horizon < 2 * MAX_ACTIONS_PER_ROUND:
         # A truncated hand pays 0, but exploitability is for the full game.
@@ -207,7 +217,9 @@ def leduc_game(config: dict) -> Game:
         env=env,
         vs_random=_aec_vs_random(env),
         step_metrics=None,
-        exact=_exact_if(config, ExactEval(tables, lambda t: t, None, host_metrics)),
+        exact=_exact_if(
+            config, ExactEval(tables, lambda t: t, None, host_metrics, br_gap_metrics)
+        ),
     )
 
 
@@ -253,17 +265,16 @@ def hunl_game(config: dict) -> Game:
     """Heads-up No-Limit Texas Hold'em: the learner in one seat against
     random (one_seat_vs_random); the bluffjax/metrics/texas_nolimit_holdem.py
     metrics of every rollout. Chips per hand (blinds 1/2, stacks
-    init_chips). The observation holds two raw chip counts (up to
-    init_chips), fed to the networks unscaled."""
+    init_chips); the env divides the observation's two chip counts by
+    init_chips."""
     return _step_metrics_game("texas_nolimit_holdem", config, one_seat_vs_random)
 
 
 def five_card_draw_game(config: dict) -> Game:
     """5-Card Draw: the learner in one seat against random in every other
     (one_seat_vs_random); the bluffjax/metrics/five_card_draw.py metrics of
-    every rollout. Chips per hand (blinds 1/2, stacks init_chips). The
-    observation holds two raw chip counts (up to init_chips), fed to the
-    networks unscaled."""
+    every rollout. Chips per hand (blinds 1/2, stacks init_chips); the env
+    divides the observation's two chip counts by init_chips."""
     return _step_metrics_game("five_card_draw", config, one_seat_vs_random)
 
 
@@ -287,7 +298,7 @@ def bluff_game(config: dict) -> Game:
 def kemps_game(config: dict) -> Game:
     """Kemps (simultaneous moves): the learner plays both partners of one
     team against random in the other team(s), the team rotating over the
-    games (parallel_nfsp_common.evaluate_kemps; the env pays both partners
+    games (eval_common.evaluate_kemps; the env pays both partners
     their team's reward, and that is the learner's return); the
     bluffjax/metrics/kemps.py metrics of every rollout, which need the
     step's player order (metrics_info: metrics.kemps.step_order)."""
@@ -421,7 +432,7 @@ def play_seat_games(
 
 def one_seat_vs_random(env: AECEnv):
     """Game.vs_random: the learner in one seat, rotating over the games from a
-    random seat (parallel_nfsp_common.rotating_seats; the env draws the
+    random seat (eval_common.rotating_seats; the env draws the
     first player of every game at random), random legal play in the others;
     eval_metrics of SeatGames.result."""
 
@@ -553,7 +564,7 @@ def linear_schedule(start, final_frac, num_steps: int) -> Callable:
 
 
 # =============================================================================
-# Training targets of a turn-based rollout
+# Training targets of a rollout
 # =============================================================================
 
 
@@ -731,6 +742,106 @@ def per_player_q_lambda_targets(
     return targets, valid
 
 
+def per_agent_gae(
+    values: FloatArray,
+    rewards: FloatArray,
+    dones: BoolArray,
+    truncated: BoolArray,
+    last_value: FloatArray,
+    gamma: float,
+    gae_lambda: float,
+) -> tuple[FloatArray, FloatArray, BoolArray]:
+    """GAE for every agent of a simultaneous-move rollout.
+
+    Shapes: T steps, then any batch shape B, e.g. (num_envs, num_agents).
+        values: (T, *B) critic value of the agent's observation at step t.
+        rewards: (T, *B) the agent's reward from env.step at step t.
+        dones: (T, *B) the agent's game ended or was cut off at step t (the
+            env then auto-resets, so step t + 1 starts a new game).
+        truncated: (T, *B) the game was cut off at step t without being over
+            (only where dones is set).
+        last_value: (*B,) value of the observation after the last step.
+
+    Every agent acts at every step, so its decision at step t is followed by
+    its decision at t + 1 in the same game unless the game is done at t. The
+    decision at a step where the game ends is terminal (no bootstrap). At the
+    rollout cut-off the last decision bootstraps from last_value. The decision
+    at a step where the game is truncated has no known outcome (the env
+    replaces the observation after the cut by the next game's first one): it
+    is marked invalid and its advantage is 0, so the decision before it
+    bootstraps from its value with the lambda trace cut there, as at a
+    rollout cut-off.
+
+    Returns:
+        advantages (T, *B), value targets (T, *B), valid (T, *B).
+    """
+
+    def body(carry, x):
+        next_value, next_adv = carry
+        value, reward, done, trunc = x
+        delta = reward + gamma * jnp.where(done, 0.0, next_value) - value
+        adv = delta + gamma * gae_lambda * jnp.where(done, 0.0, next_adv)
+        valid = ~(done & trunc)
+        adv = jnp.where(valid, adv, 0.0)
+        return (value, adv), (adv, valid)
+
+    init = (last_value, jnp.zeros_like(last_value))
+    _, (advantages, valid) = lax.scan(
+        body, init, (values, rewards, dones, truncated), reverse=True
+    )
+    return advantages, advantages + values, valid
+
+
+def per_agent_q_lambda_targets(
+    q_max: FloatArray,
+    rewards: FloatArray,
+    dones: BoolArray,
+    truncated: BoolArray,
+    traces: FloatArray,
+    last_q_max: FloatArray,
+    gamma: float,
+) -> tuple[FloatArray, BoolArray]:
+    """Peng's Q(lambda) targets for every agent of a simultaneous-move rollout.
+
+    Shapes: T steps, then any batch shape B, e.g. (num_envs, num_agents).
+        q_max: (T, *B) max over the legal actions of Q(obs_t) of the agent.
+        rewards, dones, truncated: as in per_agent_gae.
+        traces: (T, *B) trace coefficient of the decision at step t: lambda if
+            the agent took it with the epsilon-greedy BR, 0 if with the
+            average policy.
+        last_q_max: (*B,) max over the legal actions of Q at the observation
+            after the last step.
+
+    For the decision at step t, with c = traces[t + 1] the coefficient of the
+    agent's next decision in the same game,
+        G_t = r_t + gamma * ((1 - c) * q_max[t + 1] + c * G_{t + 1}),
+    i.e. Peng's Q(lambda) as in PQN through BR decisions and the one-step
+    Q-learning target before an average-policy decision. If the game ends at
+    t, G_t = r_t. At the rollout cut-off G_t = r_t + gamma * last_q_max. The
+    decision at a step where the game is truncated has no known outcome: it
+    is marked invalid, and the decision before it bootstraps from q_max there
+    without the trace.
+
+    Returns:
+        targets (T, *B), valid (T, *B).
+    """
+
+    def body(carry, x):
+        next_q, next_return, next_trace = carry
+        q_t, reward, done, trunc, trace = x
+        bootstrap = (1.0 - next_trace) * next_q + next_trace * next_return
+        ret = reward + gamma * jnp.where(done, 0.0, bootstrap)
+        valid = ~(done & trunc)
+        carry = (q_t, jnp.where(valid, ret, q_t), trace)
+        return carry, (jnp.where(valid, ret, 0.0), valid)
+
+    init = (last_q_max, last_q_max, jnp.zeros_like(last_q_max))
+    _, (targets, valid) = lax.scan(
+        body, init, (q_max, rewards, dones, truncated, traces), reverse=True
+    )
+    return targets, valid
+
+
 # =============================================================================
 # Rollouts
 # =============================================================================
@@ -862,12 +973,18 @@ def minibatch_epochs(
     num_minibatches: int,
     rng: PRNGKeyArray,
     minibatch_step: Callable,
+    stop: Callable[[dict], BoolArray] | None = None,
 ):
     """num_epochs passes over the decisions of a rollout, each over a new
     permutation in num_minibatches minibatches: minibatch_step(train_state,
     minibatch) -> (train_state, stats) on every one. data: pytree whose leaves
     have the decision_dims leading decision axes (T, num_envs[, num_agents]).
-    Returns the train state and the stats averaged over every minibatch."""
+    Returns the train state and the stats averaged over every minibatch.
+
+    stop(stats of an epoch's minibatches) -> True ends the passes after that
+    epoch (e.g. PPO's target KL): the later epochs leave the train state
+    unchanged, the stats are averaged over the epochs that ran and
+    epochs_run counts them."""
     flat = jax.tree_util.tree_map(
         lambda x: x.reshape((-1,) + x.shape[decision_dims:]), data
     )
@@ -878,8 +995,7 @@ def minibatch_epochs(
             f"{num_decisions} decisions of an update"
         )
 
-    def epoch(carry, unused):
-        train_state, rng = carry
+    def passes(train_state, rng):
         rng, rng_permute = jax.random.split(rng)
         permutation = jax.random.permutation(rng_permute, num_decisions)
         minibatches = jax.tree_util.tree_map(
@@ -889,10 +1005,33 @@ def minibatch_epochs(
             flat,
         )
         train_state, stats = lax.scan(minibatch_step, train_state, minibatches)
-        return (train_state, rng), stats
+        return train_state, rng, stats
 
-    (train_state, _), stats = lax.scan(epoch, (train_state, rng), None, num_epochs)
-    return train_state, jax.tree_util.tree_map(jnp.mean, stats)
+    if stop is None:
+
+        def epoch(carry, unused):
+            train_state, rng, stats = passes(*carry)
+            return (train_state, rng), stats
+
+        (train_state, _), stats = lax.scan(epoch, (train_state, rng), None, num_epochs)
+        return train_state, jax.tree_util.tree_map(jnp.mean, stats)
+
+    def epoch_or_stop(carry, unused):
+        old_state, rng, stopped = carry
+        train_state, rng, stats = passes(old_state, rng)
+        train_state = jax.tree_util.tree_map(
+            lambda new, old: jnp.where(stopped, old, new), train_state, old_state
+        )
+        return (train_state, rng, stopped | stop(stats)), (stats, ~stopped)
+
+    (train_state, _, _), (stats, ran) = lax.scan(
+        epoch_or_stop, (train_state, rng, jnp.array(False)), None, num_epochs
+    )
+    weight = ran.astype(jnp.float32)
+    stats = jax.tree_util.tree_map(
+        lambda x: (x.mean(-1) * weight).sum() / weight.sum(), stats
+    )
+    return train_state, {**stats, "epochs_run": weight.sum()}
 
 
 def masked_mean(x: FloatArray, mask: FloatArray) -> FloatArray:
@@ -906,12 +1045,13 @@ def masked_mean(x: FloatArray, mask: FloatArray) -> FloatArray:
 
 class Algorithm:
     """Interface of a self-play algorithm (ppo_common.PPO, pqn_common.PQN,
-    mmd_common.MMD). Methods run inside the jitted train function; h is the
-    instance's HParams.
+    mmd_common.MMD, nfsp_common.PPONFSP and PQNNFSP). Methods run inside the
+    jitted train function; h is the instance's HParams.
 
     SWEEPABLE: scalar hyperparameters a sweep may vary.
-    num_act_keys: random keys act() takes.
-    network: the flax module one player's observation goes through.
+    num_act_keys: random keys act() (act_in_game()) takes.
+    network: the flax module one player's observation goes through, the
+        network of the train state.
     """
 
     SWEEPABLE: tuple[str, ...] = ()
@@ -932,9 +1072,16 @@ class Algorithm:
         """(optax transformation, learning-rate schedule of the step count)."""
         raise NotImplementedError
 
-    def init_extra(self, params: Any) -> Any:
+    def init_extra(self, params: Any, obs: FloatArray, rng: PRNGKeyArray, h: HParams):
         """State the algorithm carries besides the train state (e.g. MMD's
-        magnet); () if none."""
+        magnet, NFSP's average policy and reservoir); () if none. obs: the
+        first observations of every env, rng: a key of its own."""
+        return ()
+
+    def init_act_state(self, num_envs: int) -> Any:
+        """Per-env state of the acting, carried from step to step (NFSP:
+        which players follow the best response in the env's game); () if
+        none."""
         return ()
 
     def act(self, params, obs, action_mask, keys, update_step, h: HParams):
@@ -944,9 +1091,26 @@ class Algorithm:
         the step-based game metrics)."""
         raise NotImplementedError
 
+    def act_in_game(
+        self, params, extra, act_state, obs, action_mask, player, new_game, keys,
+        update_step, h: HParams,
+    ):
+        """-> (action, aux, probs, act_state): what the driver calls at every
+        env step. player: (num_envs,) player to act (turn-based games; None
+        in simultaneous-move games); new_game: (num_envs,) the step is the
+        first of a game. By default act() of the train state's network, the
+        act state unchanged."""
+        action, aux, probs = self.act(params, obs, action_mask, keys, update_step, h)
+        return action, aux, probs, act_state
+
     def update(self, train_state, extra, rollout: Rollout, rng, update_step, h):
         """-> (train_state, extra, metrics) after learning from one rollout."""
         raise NotImplementedError
+
+    def eval_params(self, params, extra) -> Any:
+        """The params eval_act and eval_probs take: those of the output
+        policy (by default the train state's)."""
+        return params
 
     def eval_act(self, params, obs, action_mask, rng) -> IntArray:
         """The output policy, as it plays the evaluation against random."""
@@ -956,10 +1120,34 @@ class Algorithm:
         """The output policy's action probabilities (exact evaluation)."""
         raise NotImplementedError
 
-    def exact_extra(self, extra) -> dict[str, Any]:
-        """{prefix: params} of further networks whose exploitability is
-        logged as {prefix}exploitability with the exact evaluation."""
+    def exact_extra(self, params, extra) -> dict[str, tuple[Callable, Any]]:
+        """{prefix: (probs(params, obs, legal), params)} of further policies
+        whose exploitability is logged as {prefix}exploitability with the
+        exact evaluation."""
         return {}
+
+    def vs_random_extra(self, params, extra) -> dict[str, tuple[Policy, Any]]:
+        """{name: (act, params)} of further policies that play the
+        evaluation against random alongside the output policy, logged as
+        {stat}_{name}_vs_random."""
+        return {}
+
+    def metric_groups(self, tr: Transition) -> dict[str, BoolArray]:
+        """{prefix: (T, num_envs, num_agents) mask}: the step-based game
+        metrics are logged as {prefix}/{rate} over the decisions (credited
+        players) where the mask is set; by default game/ over all."""
+        return {"game": jnp.ones(tr.game_return.shape, dtype=bool)}
+
+    def exact_host_metrics(
+        self, exact: ExactEval, tables: dict[str, np.ndarray], hp: dict
+    ) -> dict:
+        """Further exact metrics, computed on the host when the game's exact
+        metrics are: tables holds the policy table of every prefix ("" and
+        those of exact_extra), hp the instance's hp/ values; {} by default."""
+        return {}
+
+    def check_game(self, game: Game) -> None:
+        """Raises if the config asks for something the game lacks."""
 
     def checkpoints(self, params, extra) -> dict[str, Any]:
         """{file name: params} saved at half and full budget."""
@@ -979,6 +1167,7 @@ class RunnerState(NamedTuple):
     game_return: FloatArray  # (num_envs, num_agents) rewards so far this game
     game_length: IntArray  # (num_envs,) steps so far this game
     metric_carry: Any  # per-env carry of the step-based game metrics
+    act_state: Any  # Algorithm.init_act_state, per env
     half: Any  # Algorithm.checkpoints after half_update_steps updates
     update_step: IntArray
     rng: PRNGKeyArray
@@ -1042,7 +1231,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
     exact = game.exact
 
     def logging_callback(instance, metrics, exact_tables) -> None:
-        log_update(logs, config, exact, int(instance), metrics, exact_tables)
+        log_update(logs, config, exact, algo, int(instance), metrics, exact_tables)
 
     def train(rng, instance, swept, tables, num_updates: int | None = None):
         h = HParams(config, swept)
@@ -1051,14 +1240,16 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
         params = algo.network.init(rng_init, obs)
         tx, lr_schedule = algo.optimizer(h)
         train_state = TrainState.create(apply_fn=algo.network.apply, params=params, tx=tx)
-        extra = algo.init_extra(params)
+        extra = algo.init_extra(params, obs, jax.random.fold_in(rng_init, 1), h)
 
         def env_step(rs: RunnerState, unused):
             keys = jax.random.split(rs.rng, 2 + algo.num_act_keys)
             rng, act_keys, rng_step = keys[0], keys[1:-1], keys[-1]
             action_mask = jax.vmap(env.get_avail_actions)(rs.state)
-            action, aux, probs = algo.act(
-                rs.train_state.params, rs.obs, action_mask, act_keys, rs.update_step, h
+            player = None if parallel else rs.state.current_player_idx
+            action, aux, probs, act_state = algo.act_in_game(
+                rs.train_state.params, rs.extra, rs.act_state, rs.obs, action_mask,
+                player, rs.game_length == 0, act_keys, rs.update_step, h,
             )
             step_keys = jax.random.split(rng_step, num_envs)
             next_state, next_obs, reward, absorbing, done, info = jax.vmap(env.step)(
@@ -1088,7 +1279,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                 reward=reward,
                 done=done,
                 truncated=truncated,
-                player=None if parallel else rs.state.current_player_idx,
+                player=player,
                 game_return=game_return,
                 game_length=game_length,
                 game_counts=game_counts,
@@ -1099,6 +1290,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                 game_return=jnp.where(done[:, None], 0.0, game_return),
                 game_length=jnp.where(done, 0, game_length),
                 metric_carry=metric_carry,
+                act_state=act_state,
                 rng=rng,
             )
             return rs, transition
@@ -1135,20 +1327,25 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                 }
             )
             if gm is not None:
-                totals = masked_totals(
-                    tr.game_counts, jnp.ones(tr.game_return.shape, dtype=bool)
-                )
-                metric.update(prefixed("game", gm.summarize(totals)))
+                for prefix, mask in algo.metric_groups(tr).items():
+                    totals = masked_totals(tr.game_counts, mask)
+                    metric.update(prefixed(prefix, gm.summarize(totals)))
 
-            # Evaluation against random, from a stream of its own.
+            # Evaluation against random, from a stream of its own (and one
+            # of its own for every further policy).
+            out_params = algo.eval_params(params, extra)
             if config["compare"]:
                 evaluated = compare_due(u, config)
 
                 def compare():
-                    return game.vs_random(
-                        algo.eval_act, params, config["compare_episodes"],
-                        eval_key(rs.rng),
-                    )
+                    key = eval_key(rs.rng)
+                    n = config["compare_episodes"]
+                    out = game.vs_random(algo.eval_act, out_params, n, key)
+                    extra_policies = algo.vs_random_extra(params, extra).items()
+                    for i, (name, (act, p)) in enumerate(extra_policies):
+                        games = game.vs_random(act, p, n, jax.random.fold_in(key, i + 1))
+                        out.update(named_vs_random(games, name))
+                    return out
 
                 metric.update(lax.cond(evaluated, compare, _zeros_like_shapes(compare)))
             else:
@@ -1163,24 +1360,25 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                 due = exact_due(u, config)
                 metric["exact_evaluated"] = due
                 obs_s, legal = exact.inputs(tables)
-                nets = {"": params, **algo.exact_extra(extra)}
+                nets = {
+                    "": (algo.eval_probs, out_params),
+                    **algo.exact_extra(params, extra),
+                }
 
-                def table(p):
-                    return probs_in_chunks(
-                        lambda o, l: algo.eval_probs(p, o, l), obs_s, legal
-                    )
+                def table(probs, p):
+                    return probs_in_chunks(lambda o, l: probs(p, o, l), obs_s, legal)
 
                 if exact.device_metrics is not None:
 
                     def compute():
                         return merge_exact(
-                            {pre: exact.device_metrics(tables, table(p))
-                             for pre, p in nets.items()}
+                            {pre: exact.device_metrics(tables, table(*net))
+                             for pre, net in nets.items()}
                         )
 
                     metric["exact"] = lax.cond(due, compute, _zeros_like_shapes(compute))
                 else:
-                    exact_tables = {pre: table(p) for pre, p in nets.items()}
+                    exact_tables = {pre: table(*net) for pre, net in nets.items()}
 
             io_callback(logging_callback, None, instance, metric, exact_tables)
 
@@ -1208,6 +1406,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
             else jax.tree_util.tree_map(
                 lambda x: jnp.broadcast_to(x, (num_envs,) + x.shape), gm.init_carry()
             ),
+            act_state=algo.init_act_state(num_envs),
             half=algo.checkpoints(params, extra),
             update_step=jnp.array(0, jnp.int32),
             rng=rng,
@@ -1231,6 +1430,13 @@ def is_eval_metric(key: str) -> bool:
     return "_vs_" in key and not key.startswith("value_")
 
 
+def named_vs_random(metrics: dict, name: str) -> dict:
+    """{stat}_vs_random -> {stat}_{name}_vs_random (Algorithm.vs_random_extra)."""
+    suffix = "vs_random"
+    assert all(k.endswith(suffix) for k in metrics), sorted(metrics)
+    return {f"{k[: -len(suffix)]}{name}_{suffix}": v for k, v in metrics.items()}
+
+
 def merge_exact(by_prefix: dict[str, dict]) -> dict:
     """The exact metrics of the output policy (prefix "") and the
     exploitability of every further network, as {prefix}exploitability."""
@@ -1242,13 +1448,13 @@ def merge_exact(by_prefix: dict[str, dict]) -> dict:
 
 
 def log_update(
-    logs: Logs, config: dict, exact: ExactEval | None, instance: int,
-    metric_dict: dict, exact_tables: dict,
+    logs: Logs, config: dict, exact: ExactEval | None, algo: Algorithm,
+    instance: int, metric_dict: dict, exact_tables: dict,
 ) -> None:
     """Logs the metrics of one update of one instance to wandb and
     results.jsonl: the evaluation against random only when it ran, the exact
-    metrics only when due (computed here from exact_tables when the game's
-    exact metrics are the host's). Keeps the evaluations in logs.evals and
+    metrics only when due (computed here from exact_tables, with
+    algo.exact_host_metrics, when the game's exact metrics are the host's). Keeps the evaluations in logs.evals and
     the exact metrics (but the game/ ones) in logs.exact."""
     metric_dict = dict(metric_dict)
     device_exact = metric_dict.pop("exact", {})
@@ -1270,10 +1476,12 @@ def log_update(
         if exact.host_metrics is None:
             values = {k: float(v) for k, v in device_exact.items()}
         else:
+            tables = {pre: np.asarray(t, dtype=np.float64) for pre, t in exact_tables.items()}
             values = merge_exact(
-                {pre: exact.host_metrics(np.asarray(t, dtype=np.float64))
-                 for pre, t in exact_tables.items()}
+                {pre: exact.host_metrics(t) for pre, t in tables.items()}
             )
+            hp = logs.instances[instance] if logs.instances else {}
+            values.update(algo.exact_host_metrics(exact, tables, hp))
         metrics.update(values)
         kept = {k: v for k, v in values.items() if not k.startswith("game/")}
         logs.exact.setdefault(instance, []).append((env_steps, kept))
@@ -1334,6 +1542,7 @@ def run(
     config = prepare_config(config)
     game = make_game(config)
     algo = algorithm(config, game.env)
+    algo.check_game(game)
     logs = Logs()
     logs.instances = instances(config, algo.SWEEPABLE)
     train = make_train(config, game, algo, logs)

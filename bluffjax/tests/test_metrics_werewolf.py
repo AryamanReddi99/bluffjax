@@ -1,6 +1,4 @@
-"""Tests of the Werewolf game metrics (bluffjax/metrics/werewolf.py) and of how
-the Werewolf NFSP scripts log them and save their half- and full-budget
-checkpoints.
+"""Tests of the Werewolf game metrics (bluffjax/metrics/werewolf.py).
 
 - scripted games with env.step (auto-reset, as in training): a night on which
   the doctor saves the werewolves' target and one on which it doesn't, a day
@@ -20,7 +18,7 @@ checkpoints.
   eliminated player is uniform over the living players, the expected
   villager votes a living player receives, and the share of claim turns with
   a seer claim);
-- a tiny training run of each script (CPU), see nfsp_run_checks.
+- the NFSP runs that log them: test_nfsp_games.py.
 """
 
 import functools
@@ -583,65 +581,3 @@ def test_uniform_play_values():
         p = np.repeat((1 / (A - 1))[day], (voters * days)[day])
         close(c[f"{team}_votes_received"].sum(), p)
         assert c[f"{team}_days"].sum() == days[day].sum()
-
-
-# =============================================================================
-# Training scripts
-# =============================================================================
-
-
-def _script(name):
-    for module in ("distrax", "optax", "hydra", "wandb"):
-        pytest.importorskip(module)
-    from bluffjax.examples.werewolf import werewolf_ppo_nfsp, werewolf_pqn_nfsp
-
-    return {"werewolf_ppo_nfsp": werewolf_ppo_nfsp, "werewolf_pqn_nfsp": werewolf_pqn_nfsp}[
-        name
-    ]
-
-
-def _networks(env, config):
-    from bluffjax.networks.mlp import (
-        ActorCriticDiscreteMLP,
-        ActorDiscreteMLP,
-        QNetworkDiscreteMLP,
-    )
-
-    A, H = env.num_actions, config["fc_dim_size"]
-    if "ppo" in config["job_type"]:
-        return ActorCriticDiscreteMLP(A, H), ActorCriticDiscreteMLP(A, H)
-    return ActorDiscreteMLP(A, H), QNetworkDiscreteMLP(A, H)
-
-
-@pytest.mark.parametrize("name", ["werewolf_ppo_nfsp", "werewolf_pqn_nfsp"])
-def test_training_run_logs_metrics_and_checkpoints(name, tmp_path, monkeypatch):
-    """See nfsp_run_checks.check_training_run."""
-    from bluffjax.tests.nfsp_run_checks import check_training_run
-
-    ppo = "ppo" in name
-    records = check_training_run(
-        _script(name),
-        monkeypatch,
-        tmp_path,
-        name=name,
-        config_name=name.replace("werewolf_", "config_"),
-        env_id="werewolf",
-        metrics_cls=Metrics,
-        count_names=COUNT_NAMES,
-        networks=_networks,
-        opponent_types=("actor_critic", "actor_critic") if ppo else ("actor", "q_network"),
-        overrides={"compare_episodes": 4},
-        short_env_kwargs={"num_agents": 5},  # games end within ~40 steps
-    )
-    for r in records:
-        for prefix in ("game", "game_br"):
-            for rate, count in (
-                ("villager_vote_accuracy", "n_villager_votes"),
-                ("doctor_save_rate", "n_doctor_nights"),
-            ):
-                if r[f"{prefix}/{count}"] > 0:
-                    assert 0.0 <= r[f"{prefix}/{rate}"] <= 1.0
-                else:
-                    assert math.isnan(r[f"{prefix}/{rate}"])
-    assert sum(r["game/n_villager_votes"] for r in records) > 0
-    assert sum(r["game_br/n_villager_votes"] for r in records) > 0

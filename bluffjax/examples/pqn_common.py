@@ -27,7 +27,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from bluffjax.examples.parallel_nfsp_common import epsilon_greedy_probs
+from bluffjax.examples.eval_common import epsilon_greedy_probs
 from bluffjax.examples.selfplay_common import (
     Algorithm,
     HParams,
@@ -38,6 +38,7 @@ from bluffjax.examples.selfplay_common import (
 )
 from bluffjax.networks.mlp import QNetworkDiscreteMLP
 from bluffjax.utils.jax_utils import pytree_norm
+from bluffjax.utils.typing import FloatArray
 
 OPTIMIZERS = {"adam": optax.adam, "radam": optax.radam}
 
@@ -85,6 +86,13 @@ class PQN(Algorithm):
         return h["start_e"] + frac * (h["end_e"] - h["start_e"])
 
     def act(self, params, obs, action_mask, keys, update_step, h):
+        action, aux, probs, _ = self.act_and_logits(
+            params, obs, action_mask, keys, update_step, h
+        )
+        return action, aux, probs
+
+    def act_and_logits(self, params, obs, action_mask, keys, update_step, h):
+        """act() and the masked Q-values."""
         q_vals = self.network.apply(params, obs)
         q_vals = jnp.where(action_mask, q_vals, -jnp.inf)
         greedy_action = jnp.argmax(q_vals, axis=-1)
@@ -95,7 +103,13 @@ class PQN(Algorithm):
         )
         action = jnp.where(explore, random_action, greedy_action)
         aux = {"q_max": jnp.max(q_vals, axis=-1)}
-        return action, aux, epsilon_greedy_probs(greedy_action, action_mask, eps)
+        probs = epsilon_greedy_probs(greedy_action, action_mask, eps)
+        return action, aux, probs, q_vals
+
+    def traces(self, rollout: Rollout, h) -> FloatArray:
+        """Trace coefficient of every decision (q_lambda_targets):
+        q_lambda, as every decision is the epsilon-greedy policy's."""
+        return jnp.full(rollout.tr.aux["q_max"].shape, h["q_lambda"])
 
     def update(self, train_state, extra, rollout: Rollout, rng, update_step, h):
         tr = rollout.tr
@@ -103,8 +117,8 @@ class PQN(Algorithm):
         last_q_max = jnp.max(jnp.where(rollout.last_mask, last_q, -jnp.inf), axis=-1)
         q_max = tr.aux["q_max"]
         targets, valid = q_lambda_targets(
-            self.parallel, rollout, q_max, jnp.full(q_max.shape, h["q_lambda"]),
-            last_q_max, h["gamma"],
+            self.parallel, rollout, q_max, self.traces(rollout, h), last_q_max,
+            h["gamma"],
         )
         data = (tr.obs, tr.action, targets, valid)
         train_state, stats = minibatch_epochs(

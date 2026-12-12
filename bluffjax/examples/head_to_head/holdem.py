@@ -4,7 +4,7 @@ Participants, in this order: PPO-NFSP (half), PPO-NFSP (full), PQN-NFSP (half),
 PQN-NFSP (full), ReBeL (half), ReBeL (full), Random.
     PPO-NFSP / PQN-NFSP: the average policy {stage}/avg_policy_{i}.msgpack of
         the run (i = 0..num_seeds-1), loaded exactly as
-        holdem_rebel/eval_nfsp.py does (No-Limit through chip_scaled), actions
+        holdem_rebel/eval_nfsp.py does (an ActorDiscreteMLP), actions
         sampled from the softmax over the legal actions.
     ReBeL: holdem_rebel.agent.load_rebel({run_dir}/{stage}/value_net_0.msgpack)
         -> RebelPlayer, with search at every betting round as in its own
@@ -41,7 +41,7 @@ import json
 import math
 import os
 import time
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,8 +50,9 @@ from omegaconf import OmegaConf
 
 from bluffjax import make
 from bluffjax.examples.holdem_rebel.agent import Player, load_rebel, play_match
-from bluffjax.examples.holdem_rebel.eval_nfsp import ENV_IDS, avg_network
+from bluffjax.examples.holdem_rebel.eval_nfsp import ENV_IDS
 from bluffjax.examples.run_utils import CHECKPOINT_STAGES, checkpoint_path, load_params
+from bluffjax.networks.mlp import ActorDiscreteMLP
 
 GAMES = {
     "hul": {"dir": "HUL", "name": "Limit Hold'em"},
@@ -170,12 +171,8 @@ class PoolPlayer(Player):
         n = avail.shape[0]
         obs = jax.vmap(self.env.obs_from_state)(env_states)
 
-        def logits_of(net, p):
-            out = net.apply(p, obs)
-            return out[0] if isinstance(out, tuple) else out
-
         groups = [
-            jax.vmap(lambda p, net=net: logits_of(net, p))(stack)  # (K_g, n, A)
+            jax.vmap(lambda p, net=net: net.apply(p, obs))(stack)  # (K_g, n, A)
             for net, stack in zip(self.nets, stacks)
         ]
         groups.append(jnp.zeros((1,) + avail.shape))  # Random
@@ -192,14 +189,14 @@ class Pool(NamedTuple):
     member: dict  # (participant index, checkpoint index) -> pool member
 
 
-def build_pool(env, parts: list[Participant], cfgs: dict, game: str) -> Pool:
+def build_pool(env, parts: list[Participant], cfgs: dict) -> Pool:
     """The PoolPlayer of every non-search participant, networks restored as
     in eval_nfsp.py."""
     sample_state, _ = env.reset(jax.random.PRNGKey(0))
     action_dim = int(env.get_avail_actions(sample_state).shape[-1])  # as in the NFSP scripts
     nets, stacks, member, k = [], [], {}, 0
     for _, kind in NFSP:
-        net = avg_network(game, kind, env, action_dim, cfgs[kind]["fc_dim_size"])
+        net = ActorDiscreteMLP(action_dim=action_dim, hidden_dim=cfgs[kind]["fc_dim_size"])
         template = net.init(jax.random.PRNGKey(0), jnp.zeros((env.obs_dim,), jnp.float32))
         params = []
         for p, part in enumerate(parts):
@@ -408,7 +405,7 @@ def run(
     t_start = time.time()
     parts, cfgs = participants(runs_root, game, num_rebel_seeds)
     env = make(ENV_IDS[game], num_agents=2)
-    pool = build_pool(env, parts, cfgs, game)
+    pool = build_pool(env, parts, cfgs)
 
     rebel_params, rebel_index, rebel_player, ref_meta = [], {}, None, None
     for p, part in enumerate(parts):

@@ -63,7 +63,7 @@ observer) and every player's every decision trains it: Goofspiel is a
 simultaneous-move game (ParallelEnv), so every player bids at every step.
 The policy evaluated is the current one; there is no average policy.
 
-- PPO: per-agent GAE in env reward units (parallel_nfsp_common.per_agent_gae:
+- PPO: per-agent GAE in env reward units (selfplay_common.per_agent_gae:
   the decision at step t gets the round's zero-sum payoff and bootstraps from
   the agent's decision at t + 1 unless the game ends at t), clipped
   surrogate, clipped value loss, entropy bonus, advantages normalised per
@@ -89,7 +89,7 @@ The policy evaluated is the current one; there is no average policy.
   random bids (value_vs_random). Points of the point difference.
 - Evaluation against random: compare_episodes games against uniformly
   random legal bids, the learner's seat alternating (win_rate_vs_random,
-  avg_return_vs_random, ...; parallel_nfsp_common.evaluate_goofspiel).
+  avg_return_vs_random, ...; eval_common.evaluate_goofspiel).
 - Game metrics (bluffjax/metrics/goofspiel.py: bid-prize Spearman
   correlation, bid entropy, overbid margin, burn rate) of every update's
   self-play rollout, as game/<metric>, each rate with its count (n_...).
@@ -129,11 +129,10 @@ import wandb
 
 from bluffjax import make
 from bluffjax.environments.goofspiel.goofspiel import GoofspielState
-from bluffjax.examples.parallel_nfsp_common import (
+from bluffjax.examples.eval_common import (
     eval_metrics,
     evaluate_goofspiel,
     log_update,
-    per_agent_gae,
     print_final_evals,
     print_final_exact,
     sample_logits,
@@ -145,6 +144,7 @@ from bluffjax.examples.run_utils import (
     make_run_dir,
     save_seed_params,
 )
+from bluffjax.examples.selfplay_common import per_agent_gae
 from bluffjax.metrics import Counts, make_metrics, masked_totals, prefixed
 from bluffjax.networks.mlp import ActorCriticDiscreteMLP
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE
