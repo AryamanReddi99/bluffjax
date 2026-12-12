@@ -26,8 +26,9 @@ the same way, and one configuration per method is then used unchanged in every g
 
 - Each configuration runs in each tuning game for 3 seeds (`seed=1000 num_seeds=3`; the scripts derive the seeds as
   `jax.random.split(PRNGKey(seed), num_seeds)`) at the full budget of 1e9 environment steps, with half and full
-  checkpoints.
-- All tuning runs use one GPU type.
+  checkpoints. The exact exploitability is evaluated every 100 updates and after the last one (evaluation has its own
+  random stream and does not change training).
+- All tuning runs use one GPU type (RTX 3090 on the SLURM cluster).
 
 ## Selection
 

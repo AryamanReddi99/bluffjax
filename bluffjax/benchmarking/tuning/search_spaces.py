@@ -54,7 +54,14 @@ class Param:
         return v
 
 
-COMMON_BASE = {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "lr_final_frac": 0.0}
+# exact_eval_interval: evaluation only (its own random stream); every 10 updates
+# would be ~80% of a Leduc run, every 100 gives ~150 points of a 1e9-step curve.
+COMMON_BASE = {
+    "num_timesteps": NUM_TIMESTEPS,
+    "num_envs": 1024,
+    "lr_final_frac": 0.0,
+    "exact_eval_interval": 100,
+}
 
 BASE: dict[str, dict] = {
     "ppo": {**COMMON_BASE, "ent_final_frac": 1.0},
