@@ -160,3 +160,15 @@ def test_shared_log_update_uses_host_env_steps():
     )
     assert logged[0]["env_steps"] == 45776 * 65536 > 2**31
     assert evals[0][0][0] == 45776 * 65536
+
+
+@pytest.mark.parametrize("job_type, method", [
+    ("kuhn_ppo", "ppo"), ("kuhn_ppo_nfsp", "ppo_nfsp"), ("hul_pqn_nfsp", "pqn_nfsp"),
+    ("leduc_rnad", "rnad"), ("final_ppo_HUL", "ppo"), ("final_ppo_nfsp_HUL", "ppo_nfsp"),
+    ("final_pqn_goofspiel4", "pqn"), ("final_pqn_nfsp_kuhn", "pqn_nfsp"),
+    ("final_mmd_kemps", "mmd"), ("leduc_exploiter", None),
+])
+def test_job_method(job_type, method):
+    """The default {game}_{method} and the final runs' final_{method}_{setting}
+    job_types name their method; the longer method name wins."""
+    assert run_utils.job_method(job_type) == method

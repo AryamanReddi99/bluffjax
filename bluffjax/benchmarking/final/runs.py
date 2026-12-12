@@ -31,7 +31,9 @@ from bluffjax.examples import exploiter_common as EC
 from bluffjax.examples import selfplay_common as SC
 from bluffjax.examples.head_to_head.participants import METHODS as H2H_METHODS
 from bluffjax.examples.head_to_head.participants import Policy
-from bluffjax.examples.run_utils import checkpoint_path, half_update_steps, read_results
+from bluffjax.examples.run_utils import (
+    checkpoint_path, half_update_steps, job_method, read_results,
+)
 
 STAGES = ("half", "full")
 
@@ -123,7 +125,7 @@ def checkpoint_name(method: str) -> str:
 def _check_run(run_dir: str, config: dict, method: str, game: str, num_cards) -> None:
     if config["env_name"] != game:
         raise ValueError(f"{run_dir}: env_name {config['env_name']} is not {game}")
-    if not config["job_type"].endswith("_" + method):
+    if job_method(config["job_type"]) != method:
         raise ValueError(f"{run_dir}: job_type {config['job_type']} is not a {method} run")
     if config.get("sweep"):
         raise ValueError(f"{run_dir} is a sweep; give runs of one setting")

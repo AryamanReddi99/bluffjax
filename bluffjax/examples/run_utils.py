@@ -43,6 +43,21 @@ def half_update_steps(num_update_steps: int) -> int:
     return num_update_steps // 2
 
 
+# The training methods, as the scripts' and job_types' names
+METHODS = ("ppo", "pqn", "mmd", "ppo_nfsp", "pqn_nfsp", "rnad")
+
+
+def job_method(job_type: str) -> str | None:
+    """The method of a run from its job_type: {prefix}_{method}, the configs'
+    default ({game}_{method}), or final_{method}_{setting}, the final runs'
+    (benchmarking/final). The longest method name that fits wins, so
+    kuhn_ppo_nfsp is ppo_nfsp, not ppo. None if no method fits."""
+    for method in sorted(METHODS, key=len, reverse=True):
+        if job_type.endswith("_" + method) or job_type.startswith(f"final_{method}_"):
+            return method
+    return None
+
+
 def env_steps_after(update: Any, config: dict) -> int:
     """Env steps (all envs) after update `update` (counted from 0), as a Python
     int. The scripts' device-side counter is int32 and wraps past 2**31 steps,

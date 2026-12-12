@@ -15,8 +15,8 @@ goofspiel, bluff, kemps, werewolf). Methods are participants.METHODS' names;
 a method's checkpoints are seed indices 0..num_seeds-1 of each of its run
 directories in turn (seeds of one method may come from several runs). Every
 run's config.yaml must have the manifest's game as env_name, its env_kwargs,
-a job_type ending in the method's job (participants.Method.job) and no
-sweep. Participants, in this order: the methods of the manifest (METHODS
+a job_type of the method's job (participants.Method.job; run_utils.job_method)
+and no sweep. Participants, in this order: the methods of the manifest (METHODS
 order), Heuristic and Random (one checkpoint each). For every stage (half,
 full) the evaluation writes OUT_DIR/{game}_{stage}.json, .md and .npz.
 
@@ -126,6 +126,7 @@ from bluffjax.examples.head_to_head.participants import (
     Policy,
     heuristic,
 )
+from bluffjax.examples.run_utils import job_method
 from bluffjax.examples.selfplay_common import is_parallel
 
 STAGES = ("half", "full")
@@ -240,7 +241,7 @@ def load_participants(manifest: dict, env, stage: str) -> list[Participant]:
                     f"{run_dir}: env {config['env_name']} {config.get('env_kwargs')} is not "
                     f"the manifest's {game} {env_kwargs}"
                 )
-            if not config["job_type"].endswith("_" + method.job):
+            if job_method(config["job_type"]) != method.job:
                 raise ValueError(f"{run_dir}: job_type {config['job_type']} is not a {name} run")
             if config.get("sweep"):
                 raise ValueError(f"{run_dir} is a sweep; give runs of one setting")
