@@ -1,8 +1,9 @@
 # R-NaD (bluffjax/examples/rnad_common.py) with OpenSpiel's RNaDConfig defaults
 # (open_spiel/python/algorithms/rnad/rnad.py). OpenSpiel plays batch_size = 256
 # fresh hands per learner step, ~590 env transitions on Kuhn; here 148 envs x
-# 4 steps = 592 transitions per learner step, in hands that run across steps.
-num_update_steps: 30000  # learner steps; the half/ checkpoint after 15000
+# 4 steps = 592 transitions per learner step, in hands that run across steps;
+# 1680000 learner steps = 1e9 env steps.
+num_update_steps: 1680000  # learner steps; the half/ checkpoint after 840000
 num_envs: 148
 num_steps_per_env_per_update: 4
 
@@ -29,8 +30,8 @@ c_vtrace: 1.0
 # multiple of eval_interval; 0: never) and after the last one, the exact
 # evaluation: exploitability of the output policy and of params, the output
 # policy's value against random and the game metrics
-eval_interval: 500
-exact_eval_interval: 500
+eval_interval: 10000
+exact_eval_interval: 10000
 compare_episodes: 1000
 
 env_name: kuhn_poker

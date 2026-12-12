@@ -31,9 +31,10 @@ def test_samples(method):
     space = S.SPACES[method]
     assert all(configs[0][k] == p.value(0) for k, p in space.items())
     for k, p in space.items():
-        allowed = {p.value(e) for e in p.exponents}
-        assert {c[k] for c in configs} <= allowed
-        assert len({c[k] for c in configs}) > 1  # the draws vary
+        allowed = {json.dumps(p.value(e)) for e in p.exponents}
+        drawn = {json.dumps(c[k]) for c in configs}
+        assert drawn <= allowed
+        assert len(drawn) > 1  # the draws vary
     assert len({json.dumps(c, sort_keys=True) for c in configs}) == S.NUM_CONFIGS
     for c in configs:
         assert c["seed"] == S.TUNING_SEED and c["num_seeds"] == S.TUNING_NUM_SEEDS
@@ -45,6 +46,54 @@ def test_every_setting_is_a_config_key(method, game):
     with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
         config = yaml.safe_load(f)
     assert set(S.sample_configs(method)[0]) <= set(config)
+
+
+@pytest.mark.parametrize("method, game", sorted(S.GAME_SETTINGS))
+def test_game_settings(method, game):
+    """Per-game settings are config keys; R-NaD's 5-card Goofspiel batch is
+    OpenSpiel's 256 episodes (5 steps each) and its run 1e9 env steps."""
+    with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
+        config = yaml.safe_load(f)
+    settings = S.GAME_SETTINGS[(method, game)]
+    assert set(settings) <= set(config)
+    if (method, game) == ("rnad", "goofspiel"):
+        per_step = settings["num_envs"] * config["num_steps_per_env_per_update"]
+        assert per_step == 256 * 5
+        assert settings["num_update_steps"] * per_step == pytest.approx(S.NUM_TIMESTEPS, rel=3e-3)
+        assert settings["num_update_steps"] % settings["eval_interval"] == 0
+        assert settings["exact_eval_interval"] % settings["eval_interval"] == 0
+
+
+def _write_run(path, config, steps):
+    os.makedirs(path)
+    with open(os.path.join(path, "config.yaml"), "w") as f:
+        yaml.safe_dump(config, f)
+    with open(os.path.join(path, "results.jsonl"), "w") as f:
+        for seed in range(config["num_seeds"]):
+            for step in steps:
+                f.write(json.dumps({"seed_index": seed, "update_step": step,
+                                    "exploitability": 0.5 + step}) + "\n")
+
+
+@pytest.mark.parametrize("num_timesteps", [True, False])
+def test_score_last_update(tmp_path, num_timesteps):
+    """Only a run whose every seed reached the last update is scored; the
+    self-play driver's update_step counts from 0, R-NaD's the steps done."""
+    last = 9 if num_timesteps else 10
+    for name, game, kwargs in (("l", "leduc_poker", {}), ("g", "goofspiel", {"num_cards": 5})):
+        config = {"env_name": game, "env_kwargs": kwargs, "num_seeds": 2, "num_update_steps": 10}
+        if num_timesteps:
+            config["num_timesteps"] = 1e6
+        _write_run(str(tmp_path / name), config, [last - 5, last])
+    dirs = [str(tmp_path / "l"), str(tmp_path / "g")]
+    expected = np.mean([(0.5 + last) / v for v in score.UNIFORM_EXPLOITABILITY.values()])
+    assert score.score(dirs) == pytest.approx(expected)
+    with open(tmp_path / "g" / "results.jsonl") as f:
+        lines = f.readlines()
+    with open(tmp_path / "g" / "results.jsonl", "w") as f:
+        f.writelines(lines[:-1])  # seed 1 stops before the last update
+    with pytest.raises(ValueError, match="last update"):
+        score.score(dirs)
 
 
 def test_uniform_exploitability():

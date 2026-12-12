@@ -5,9 +5,9 @@ the same way, and one configuration per method is then used unchanged in every g
 
 ## Methods and games
 
-- Methods: PPO, PQN, MMD (self-play, `examples/{ppo,pqn,mmd}_common.py`) and PPO-NFSP, PQN-NFSP
-  (`examples/nfsp_common.py`), each added here with its search space before any of its tuning runs; R-NaD is added
-  the same way in a later commit.
+- Methods: PPO, PQN, MMD (self-play, `examples/{ppo,pqn,mmd}_common.py`), PPO-NFSP, PQN-NFSP
+  (`examples/nfsp_common.py`) and R-NaD (`examples/rnad_common.py`), each added here with its search space before any
+  of its tuning runs.
 - Tuning games: Leduc Hold'em and Goofspiel with 5 cards (`env_kwargs.num_cards=5`), the two games with an exact
   exploitability that are large enough to separate configurations.
 
@@ -19,7 +19,11 @@ the same way, and one configuration per method is then used unchanged in every g
 - `BASE` settings are applied to every game's config of the method, so one configuration means the same thing in every
   game. The defaults are the Leduc config values. NFSP keeps its Leduc-tuned learning-rate schedules and gamma 1.0
   (undiscounted, as in the NFSP paper); its spaces cover the best response's hyperparameters and the NFSP ones
-  (anticipatory eta, SL learning rate, SL steps per update, reservoir capacity, and PPO-NFSP's SL target temperature). Only the environment, its settings, and PPO/MMD's `vf_clip` (0.2 ×
+  (anticipatory eta, SL learning rate, SL steps per update, reservoir capacity, and PPO-NFSP's SL target temperature).
+  R-NaD's defaults are OpenSpiel's RNaDConfig; it counts learner steps, and every game's config sizes the batch to
+  OpenSpiel's 256 episodes per learner step and the run to 1e9 environment steps, so the batch is not tuned.
+  `GAME_SETTINGS` holds the settings of a method in one tuning game beyond the game's config (R-NaD in 5-card
+  Goofspiel: 320 envs × 4 steps, 780000 learner steps). Only the environment, its settings, and PPO/MMD's `vf_clip` (0.2 ×
   the standard deviation of one player's return under uniformly random play, a reward scale) stay per game.
 - 32 configurations per method: configuration 0 is the default, configurations 1–31 are drawn with numpy
   `default_rng(20261211 + METHOD_INDEX[method])`. They are written out in `configs.json` (regenerate with
@@ -29,7 +33,8 @@ the same way, and one configuration per method is then used unchanged in every g
 
 - Each configuration runs in each tuning game for 3 seeds (`seed=1000 num_seeds=3`; the scripts derive the seeds as
   `jax.random.split(PRNGKey(seed), num_seeds)`) at the full budget of 1e9 environment steps, with half and full
-  checkpoints. The exact exploitability is evaluated every 100 updates and after the last one (evaluation has its own
+  checkpoints. The exact exploitability is evaluated every 100 updates (R-NaD: every 4000 learner steps in Leduc,
+  5000 in Goofspiel) and after the last one (evaluation has its own
   random stream and does not change training).
 - All tuning runs use one GPU type (RTX 3090 on the SLURM cluster).
 

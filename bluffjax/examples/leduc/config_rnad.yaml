@@ -1,8 +1,9 @@
 # R-NaD (bluffjax/examples/rnad_common.py) with OpenSpiel's RNaDConfig defaults
 # (open_spiel/python/algorithms/rnad/rnad.py). OpenSpiel plays batch_size = 256
 # fresh hands per learner step, ~1120 env transitions on Leduc; here 280 envs x
-# 4 steps = 1120 transitions per learner step, in hands that run across steps.
-num_update_steps: 200000  # learner steps; the half/ checkpoint after 100000
+# 4 steps = 1120 transitions per learner step, in hands that run across steps;
+# 888000 learner steps = 1e9 env steps.
+num_update_steps: 888000  # learner steps; the half/ checkpoint after 444000
 num_envs: 280
 num_steps_per_env_per_update: 4
 
@@ -29,8 +30,8 @@ c_vtrace: 1.0
 # multiple of eval_interval; 0: never) and after the last one, the exact
 # evaluation: exploitability of the output policy and of params, the output
 # policy's value against random and the game metrics
-eval_interval: 2000
-exact_eval_interval: 2000
+eval_interval: 4000
+exact_eval_interval: 4000
 compare_episodes: 1000
 
 env_name: leduc_poker

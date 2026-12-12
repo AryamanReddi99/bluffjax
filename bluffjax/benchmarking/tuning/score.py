@@ -38,7 +38,9 @@ def final_exploitability(run_dir: str) -> tuple[object, list[float]]:
                 last[rec["seed_index"]] = (rec["update_step"], rec["exploitability"])
     if len(last) != config["num_seeds"]:
         raise ValueError(f"{run_dir}: {len(last)} of {config['num_seeds']} seeds evaluated")
-    final = config["num_update_steps"] - 1  # update_step counts from 0
+    # The self-play driver's update_step counts from 0 (its configs give
+    # num_timesteps); R-NaD's counts the learner steps done.
+    final = config["num_update_steps"] - ("num_timesteps" in config)
     if any(step != final for step, _ in last.values()):
         raise ValueError(f"{run_dir}: not every seed reached the last update")
     return game_key(config), [v for _, v in last.values()]

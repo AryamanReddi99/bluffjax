@@ -6,6 +6,8 @@ listed exponents, independently per hyperparameter.
 - "scale": default * 2**k
 - "int_scale": int(default * 2**k)
 - "one_minus": 1 - (1 - default) * 2**k (for discounts and trace decays)
+A Param with listed=True is written as a one-element list (R-NaD's
+entropy_schedule_size).
 Settings in BASE are applied to every game's config for that method, so one
 configuration means the same thing in every game; anything in neither keeps
 the value in the game's config file (the environment, its kwargs, and
@@ -28,7 +30,7 @@ SAMPLE_SEED = 20261211
 # Training scripts derive their seeds as jax.random.split(PRNGKey(seed), num_seeds).
 TUNING_SEED, TUNING_NUM_SEEDS = 1000, 3
 # Fixed per method, so adding a method later leaves the others' samples unchanged.
-METHOD_INDEX = {"ppo": 0, "pqn": 1, "mmd": 2, "ppo_nfsp": 3, "pqn_nfsp": 4}
+METHOD_INDEX = {"ppo": 0, "pqn": 1, "mmd": 2, "ppo_nfsp": 3, "pqn_nfsp": 4, "rnad": 5}
 NUM_TIMESTEPS = 1e9
 
 
@@ -38,6 +40,7 @@ class Param:
     kind: str  # "scale", "int_scale" or "one_minus"
     exponents: tuple[int, ...]
     cap: float | None = None  # upper bound applied after the transform
+    listed: bool = False
 
     def value(self, k: int) -> float | int:
         factor = 2.0**k
@@ -51,7 +54,7 @@ class Param:
             raise ValueError(self.kind)
         if self.cap is not None:
             v = min(v, self.cap)
-        return v
+        return [v] if self.listed else v
 
 
 # exact_eval_interval: evaluation only (its own random stream); every 10 updates
@@ -72,6 +75,21 @@ BASE: dict[str, dict] = {
     # COMMON_BASE's lr_final_frac nor a discount is applied.
     "ppo_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
     "pqn_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
+    # R-NaD counts learner steps; every game's config sizes its batch to
+    # OpenSpiel's 256 episodes per learner step and its run to 1e9 env steps.
+    "rnad": {},
+}
+
+# Settings of one method in one tuning game beyond the game's config: R-NaD's
+# Goofspiel config is sized for 13 cards; with 5, 256 episodes are 320 envs x 4
+# steps and 1e9 env steps are 780000 learner steps.
+GAME_SETTINGS: dict[tuple[str, str], dict] = {
+    ("rnad", "goofspiel"): {
+        "num_envs": 320,
+        "num_update_steps": 780000,
+        "eval_interval": 1000,
+        "exact_eval_interval": 5000,
+    },
 }
 
 COMMON_PG = {
@@ -143,6 +161,16 @@ SPACES: dict[str, dict[str, Param]] = {
         "sl_lr": Param(3e-4, "scale", (-2, -1, 0, 1, 2)),
         "sl_num_steps_per_update": Param(512, "int_scale", (-1, 0, 1)),
         "sl_reservoir_capacity": Param(2_000_000, "int_scale", (-1, 0, 1)),
+    },
+    # R-NaD around OpenSpiel's RNaDConfig defaults; the batch stays at
+    # OpenSpiel's 256 episodes per learner step.
+    "rnad": {
+        "learning_rate": Param(5e-5, "scale", (-2, -1, 0, 1, 2)),
+        "eta_reward_transform": Param(0.2, "scale", (-3, -2, -1, 0, 1)),
+        "entropy_schedule_size": Param(20000, "int_scale", (-3, -2, -1, 0, 1), listed=True),
+        "target_network_avg": Param(0.001, "scale", (-2, -1, 0, 1, 2)),
+        "nerd_beta": Param(2.0, "scale", (-1, 0, 1)),
+        "c_vtrace": Param(1.0, "scale", (-1, 0)),
     },
 }
 
