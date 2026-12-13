@@ -1,0 +1,27 @@
+{
+ "game": "goofspiel",
+ "env_kwargs": {
+  "num_agents": 2,
+  "num_cards": 13
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_goofspiel/final_ppo_nfsp_goofspiel_2026-12-12_19-38-50"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_goofspiel/final_pqn_nfsp_goofspiel_2026-12-12_22-09-45"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_goofspiel/final_ppo_goofspiel_2026-12-12_21-15-26"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_goofspiel/final_pqn_goofspiel_2026-12-12_21-22-22"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_goofspiel/final_mmd_goofspiel_2026-12-12_21-15-27"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_goofspiel/final_rnad_goofspiel_2026-12-13_01-22-53"
+  ]
+ }
+}

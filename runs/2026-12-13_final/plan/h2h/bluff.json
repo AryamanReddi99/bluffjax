@@ -1,0 +1,30 @@
+{
+ "game": "bluff",
+ "env_kwargs": {
+  "num_agents": 3,
+  "num_ranks": 13,
+  "num_suits": 4,
+  "num_decks": 1,
+  "horizon": 500
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_bluff/final_ppo_nfsp_bluff_2026-12-12_17-26-37"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_bluff/final_pqn_nfsp_bluff_2026-12-12_21-36-47"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_bluff/final_ppo_bluff_2026-12-12_17-27-33"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_bluff/final_pqn_bluff_2026-12-12_18-45-08"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_bluff/final_mmd_bluff_2026-12-12_17-27-54"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_bluff/final_rnad_bluff_2026-12-13_01-19-09"
+  ]
+ }
+}

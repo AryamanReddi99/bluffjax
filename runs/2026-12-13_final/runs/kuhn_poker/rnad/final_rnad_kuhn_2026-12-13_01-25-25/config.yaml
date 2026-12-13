@@ -1,0 +1,34 @@
+num_update_steps: 1680000
+num_envs: 148
+num_steps_per_env_per_update: 4
+policy_network_layers:
+- 256
+- 256
+learning_rate: 5.0e-05
+adam_b1: 0.0
+adam_b2: 0.999
+adam_eps: 1.0e-07
+clip_gradient: 10000
+target_network_avg: 0.001
+entropy_schedule_size:
+- 20000
+entropy_schedule_repeats:
+- 1
+eta_reward_transform: 0.2
+nerd_beta: 2.0
+nerd_clip: 10000
+c_vtrace: 1.0
+eval_interval: 10000
+exact_eval_interval: 10000
+compare_episodes: 1000
+env_name: kuhn_poker
+seed: 2000
+num_seeds: 10
+env_kwargs: {}
+project: bluffjax
+job_type: final_rnad_kuhn
+wandb: false
+save_checkpoints: true
+save_dir: /home/reddi/dmlr-work/final/runs/rnad_kuhn
+half_update_steps: 840000
+run_dir: /home/reddi/dmlr-work/final/runs/rnad_kuhn/final_rnad_kuhn_2026-12-13_01-25-25

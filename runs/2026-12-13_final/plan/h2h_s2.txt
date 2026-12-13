@@ -1,0 +1,1 @@
+python -m bluffjax.examples.head_to_head.evaluate /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/eval/plan/h2h/kemps.json /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/eval/h2h/kemps --deals 1000

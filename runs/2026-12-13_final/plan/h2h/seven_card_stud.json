@@ -1,0 +1,27 @@
+{
+ "game": "seven_card_stud",
+ "env_kwargs": {
+  "num_agents": 2,
+  "horizon": 100000
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_seven_card_stud/final_ppo_nfsp_seven_card_stud_2026-12-12_19-38-09"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_seven_card_stud/final_pqn_nfsp_seven_card_stud_2026-12-12_22-08-59"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_seven_card_stud/final_ppo_seven_card_stud_2026-12-12_20-12-37"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_seven_card_stud/final_pqn_seven_card_stud_2026-12-12_20-43-04"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_seven_card_stud/final_mmd_seven_card_stud_2026-12-12_20-12-37"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_seven_card_stud/final_rnad_seven_card_stud_2026-12-13_01-20-08"
+  ]
+ }
+}

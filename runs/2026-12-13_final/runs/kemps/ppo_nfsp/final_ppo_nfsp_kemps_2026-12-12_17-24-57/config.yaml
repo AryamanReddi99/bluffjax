@@ -1,0 +1,55 @@
+num_timesteps: 1000000000.0
+num_envs: 1024
+num_steps_per_env_per_update: 64
+num_epochs: 8
+num_minibatches: 2
+lr: 0.004
+lr_final_frac: 1.0
+gamma: 1.0
+gae_lambda: 0.7999999999999998
+clip_eps: 0.1
+vf_clip: 0.2
+ent_coef: 0.1
+ent_final_frac: 1.0
+ent_decay_start: 0.5
+vf_coef: 0.5
+max_grad_norm: 1.0
+target_kl: 0.015
+fc_dim_size: 128
+br_mode_scheme: anticipatory
+anticipatory_eta: 0.1
+sl_reservoir_capacity: 2000000
+sl_batch_size: 256
+sl_num_steps_per_update: 1024
+sl_lr: 0.0006
+sl_lr_final_frac: 0.0
+sl_max_grad_norm: 0.5
+sl_target: sharpened
+sl_target_temperature: 0.4
+sweep: null
+max_vmap_instances: 24
+sl_obs_dtype: bool
+compare: true
+compare_episodes: 10
+compare_interval: 1
+env_name: kemps
+seed: 2000
+num_seeds: 10
+env_kwargs:
+  num_agents: 4
+  num_ranks: 13
+  hand_size: 4
+  num_suits: 4
+  num_pregame_steps: 2
+  pregame_vocab: 8
+  comm_dim: 2
+  signal_history: 4
+  max_game_steps: 200
+project: bluffjax
+job_type: final_ppo_nfsp_kemps
+wandb: false
+save_checkpoints: true
+save_dir: /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_kemps
+num_update_steps: 15258
+half_update_steps: 7629
+run_dir: /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_kemps/final_ppo_nfsp_kemps_2026-12-12_17-24-57

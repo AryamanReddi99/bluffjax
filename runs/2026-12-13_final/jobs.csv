@@ -1,0 +1,79 @@
+run,cluster,gpu,commit,job,wall_s
+mmd_HUL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,1acbb13f-5f6b-4bea-bee3-5918b96914bf,3075
+mmd_HUNL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,363040c7-0c8f-45c9-87ad-a525d991f3f2,2660
+mmd_bluff,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,22362ee1-8827-4c40-940d-f5f207872311,4323
+mmd_five_card_draw,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,a3a1b6e3-ebc8-4895-8924-b8bf9ed13263,4196
+mmd_goofspiel,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,4970f0c3-c0ec-474d-bb31-b264cb654dbd,3592
+mmd_goofspiel4,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,771f6360-8e73-44a9-93bd-1f629c50b00e,3458
+mmd_goofspiel5,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,cdbfbb51-d39e-4695-be1f-0c7559a50d3a,3533
+mmd_goofspiel6,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,eeb3b421-d7fa-4ee2-877f-fba221f706c1,3468
+mmd_kemps,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,51543feb-c85d-4dac-8ff5-4d0e20d7a1c7,14032
+mmd_kuhn,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,db598670-4fdd-4c20-80f9-cdd298adf6bb,2029
+mmd_leduc,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,00fc7aad-eb0c-4b0d-b450-2c0e135553b8,3502
+mmd_seven_card_stud,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,7a592b54-9d81-4d4e-b11f-97daac988910,4155
+mmd_werewolf,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,b14c3388-6dc2-4551-9a26-bd621316b9a0,3791
+ppo_HUL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,71507df2-f804-4100-af80-4e42787d02a4,2307
+ppo_HUNL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,1c1a942d-f144-433d-80ee-ad8a4178c141,2250
+ppo_bluff,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,05522e5f-51cc-44c9-b549-8cd4833579c2,3241
+ppo_five_card_draw,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,a90b6313-e96c-4132-8db3-7f586f711bef,2913
+ppo_goofspiel,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,9fa9bba8-e21c-4b2b-8069-933ce9c8008a,3116
+ppo_goofspiel4,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,d3516b16-103a-4e75-9f61-6d8c4cce0146,2957
+ppo_goofspiel5,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,7aa559fc-33f4-40dc-8113-7441b09494a5,3042
+ppo_goofspiel6,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,fa9a6d68-87fb-4dc2-8e88-efcdc3ee2cda,3033
+ppo_kemps,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,4444b29d-6429-495e-971f-9f6d8a2347ae,15398
+ppo_kuhn,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,4d657dea-f83f-44f3-8e55-cdf231d10ace,1678
+ppo_leduc,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,e9802229-afa7-42a0-b880-18669153737d,2428
+ppo_nfsp_HUL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,cb6f0f29-4f1f-4705-be5c-b419b614f98f,4813
+ppo_nfsp_HUNL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,a8d8359e-8d8b-4fe9-bdd9-acf13a00b245,4434
+ppo_nfsp_bluff,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,d474f88e-6875-48a0-b4f6-e7852f165bdb,6562
+ppo_nfsp_five_card_draw,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,d69f8f7a-ac4a-4647-af93-9bd8b35fc810,5810
+ppo_nfsp_goofspiel,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,41c443a7-7599-402a-bf20-7d716ec2d1cb,5474
+ppo_nfsp_goofspiel4,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,23a0e855-a452-4c20-a4bb-04db67ff8c1a,5210
+ppo_nfsp_goofspiel5,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,321ada12-5083-492b-a9fc-82677f8deded,4936
+ppo_nfsp_goofspiel6,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,b925704e-b056-4a73-8b97-85e8654ab67d,4908
+ppo_nfsp_kemps,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,fdf2b01e-a54b-4acb-9a35-9b48560117df,25593
+ppo_nfsp_kuhn,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,72ccfd02-403a-4cbc-8982-ff3af5e223fb,3634
+ppo_nfsp_leduc,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,3401a020-b150-471a-b706-6eaa7745dae7,6559
+ppo_nfsp_seven_card_stud,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,b2ea3545-70df-451f-b983-fc4e23fd5d37,6623
+ppo_nfsp_werewolf,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,2c3fda5b-44eb-4de8-ad2e-bc0fcf615fa5,6705
+ppo_seven_card_stud,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,6e9276c9-3de7-4ca7-ab24-f99e0cb3e263,3627
+ppo_werewolf,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,e208d5aa-3547-4acc-b897-cb0d12ae6dc3,3323
+pqn_HUL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,4081278e-b819-4749-8e5d-b419a21616d1,1418
+pqn_HUNL,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,47af589f-ea56-43c3-8622-1f58a3874265,1367
+pqn_bluff,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,f1bd0995-9f9c-4f92-bda8-5ad4d56e4c55,1917
+pqn_five_card_draw,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,a16b818f-4981-48cf-8716-1f2d7bfa2025,1631
+pqn_goofspiel,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,1e9818d1-dfa9-44c6-97cc-6b4d0391ebc6,1586
+pqn_goofspiel4,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,911ba5b7-f9e3-4672-8b4a-1e3b99e0793b,1461
+pqn_goofspiel5,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,0ae08b57-dee5-4968-9cef-897f227fa2fd,1409
+pqn_goofspiel6,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,f0ab0aad-1ed0-42f8-9a75-3a8d6fe4f6ca,1427
+pqn_kemps,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,c4c8611b-d191-488d-8839-25331ac7dda7,5107
+pqn_kuhn,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,68b53868-f9e5-4ceb-bd6f-6358196c63dc,869
+pqn_leduc,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,767d5198-681a-4c65-9707-c5efd1382a99,1195
+pqn_nfsp_HUL,Determined,NVIDIA A100-SXM4-80GB,2d24cba,9cbf1d42-d9f7-472e-91d8-65aa769a4e20,3138
+pqn_nfsp_HUNL,Determined,NVIDIA A100-SXM4-80GB,2d24cba,d4e211cc-7ff1-45a1-b2d7-64085166fadd,3097
+pqn_nfsp_bluff,Determined,NVIDIA A100-SXM4-80GB,2d24cba,ec22ac42-8021-4fd0-b331-937c6802ca79,4341
+pqn_nfsp_five_card_draw,Determined,NVIDIA A100-SXM4-80GB,2d24cba,87cc0816-f9f6-48d3-97ea-e5eb1ff7f3aa,3666
+pqn_nfsp_goofspiel,Determined,NVIDIA A100-SXM4-80GB,2d24cba,0738b334-eafe-4617-b8bc-b33886fe597e,3869
+pqn_nfsp_goofspiel4,Determined,NVIDIA A100-SXM4-80GB,2d24cba,e3447f10-602a-44f5-b88c-99a8d05964c6,3498
+pqn_nfsp_goofspiel5,Determined,NVIDIA A100-SXM4-80GB,2d24cba,2a47ac8b-d7ed-43fb-b0de-e93228007fc7,3495
+pqn_nfsp_goofspiel6,Determined,NVIDIA A100-SXM4-80GB,2d24cba,8e827c43-e790-444f-97f6-b0acbcb06470,3542
+pqn_nfsp_kemps,Determined,NVIDIA A100-SXM4-80GB,2d24cba,c01b654a-a391-4812-86c5-016b04ec617d,9303
+pqn_nfsp_kuhn,Determined,NVIDIA A100-SXM4-80GB,2d24cba,c6f1374d-f502-4127-b812-2ae20cc1a4c9,2435
+pqn_nfsp_leduc,Determined,NVIDIA A100-SXM4-80GB,2d24cba,f895f4e5-ca6b-4355-93ed-2bf70b9b1cb6,4046
+pqn_nfsp_seven_card_stud,Determined,NVIDIA A100-SXM4-80GB,2d24cba,b9531b43-df11-4334-bb64-bd4cf92d9525,4765
+pqn_nfsp_werewolf,Determined,NVIDIA A100-SXM4-80GB,2d24cba,4437c3e6-9c3c-444b-a131-1f26988030ac,4335
+pqn_seven_card_stud,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,0d6ffca6-8f16-4fe9-9a11-0efde08e1c74,2536
+pqn_werewolf,Determined,NVIDIA A100-SXM4-80GB,4c6e9ab,10017834-10fa-41a1-b968-5fec51cde45e,1741
+rnad_kemps,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271410,29060
+rnad_bluff,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271411,4612
+rnad_werewolf,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271412,5405
+rnad_HUNL,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271413,7393
+rnad_five_card_draw,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271414,7858
+rnad_seven_card_stud,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271415,12163
+rnad_HUL,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271416,6577
+rnad_goofspiel,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271417,7198
+rnad_leduc,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271418,5255
+rnad_kuhn,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271419,2292
+rnad_goofspiel4,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271420,3656
+rnad_goofspiel5,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271421,4173
+rnad_goofspiel6,IAS SLURM,NVIDIA GeForce RTX 3090,2da0ac4,271422,4231

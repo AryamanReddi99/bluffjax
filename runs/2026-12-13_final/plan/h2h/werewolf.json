@@ -1,0 +1,27 @@
+{
+ "game": "werewolf",
+ "env_kwargs": {
+  "num_agents": 8,
+  "num_werewolves": 2
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_werewolf/final_ppo_nfsp_werewolf_2026-12-12_17-27-00"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_werewolf/final_pqn_nfsp_werewolf_2026-12-12_22-08-07"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_werewolf/final_ppo_werewolf_2026-12-12_18-45-35"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_werewolf/final_pqn_werewolf_2026-12-12_18-45-30"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_werewolf/final_mmd_werewolf_2026-12-12_18-45-00"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_werewolf/final_rnad_werewolf_2026-12-13_01-19-13"
+  ]
+ }
+}

@@ -1,0 +1,26 @@
+{
+ "game": "hul",
+ "env_kwargs": {
+  "num_agents": 2
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_HUL/final_ppo_nfsp_HUL_2026-12-12_19-38-37"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_HUL/final_pqn_nfsp_HUL_2026-12-12_22-09-16"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_HUL/final_ppo_HUL_2026-12-12_21-13-53"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_HUL/final_pqn_HUL_2026-12-12_21-15-48"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_HUL/final_mmd_HUL_2026-12-12_21-14-19"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_HUL/final_rnad_HUL_2026-12-13_01-21-42"
+  ]
+ }
+}

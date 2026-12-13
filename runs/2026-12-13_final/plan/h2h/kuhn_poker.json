@@ -1,0 +1,24 @@
+{
+ "game": "kuhn_poker",
+ "env_kwargs": {},
+ "runs": {
+  "PPO-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_nfsp_kuhn/final_ppo_nfsp_kuhn_2026-12-13_00-02-14"
+  ],
+  "PQN-NFSP": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_nfsp_kuhn/final_pqn_nfsp_kuhn_2026-12-13_00-48-58"
+  ],
+  "PPO": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/ppo_kuhn/final_ppo_kuhn_2026-12-13_00-00-50"
+  ],
+  "PQN": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/pqn_kuhn/final_pqn_kuhn_2026-12-12_23-29-51"
+  ],
+  "MMD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/mmd_kuhn/final_mmd_kuhn_2026-12-12_23-27-06"
+  ],
+  "R-NaD": [
+   "/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/runs/rnad_kuhn/final_rnad_kuhn_2026-12-13_01-25-25"
+  ]
+ }
+}
