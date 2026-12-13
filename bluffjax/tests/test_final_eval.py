@@ -23,6 +23,7 @@ Unit checks of the statistics: mean_ci, fmt, per_seed_rows, field_rows
 and exploiter_records against hand-computed values.
 """
 
+import gzip
 import json
 import math
 import os
@@ -326,7 +327,7 @@ def test_pipeline_end_to_end(final):
     first = final["entries"][0]
     assert os.path.exists(os.path.join(
         dest, "runs", "kuhn_poker", first["method"], os.path.basename(first["run_dir"]),
-        "results.jsonl.gz"))
+        "results_thinned.jsonl.gz"))
     assert os.path.exists(os.path.join(dest, "summary", "tables.md"))
     assert not any(f.endswith(".npz") for _, _, fs in os.walk(dest) for f in fs)
 
@@ -434,6 +435,24 @@ def test_field_rows_hand_values():
     assert by[("B", "field_return")]["mean"] == 0.0
     assert math.isnan(by[("B", "field_return")]["ci95"])
     assert by[("C", "field_return")]["mean"] == pytest.approx((-2.0 - 2.0) / 2)
+
+
+def test_thin_results(tmp_path):
+    """bundle keeps the records with an exact evaluation, of every
+    RESULTS_EVERY-th update, each seed's last one and those without an
+    update_step, in order."""
+    every = A.RESULTS_EVERY
+    recs = [{"seed_index": 0, "update_step": 0}, {"seed_index": 0, "update_step": 1},
+            {"seed_index": 1, "update_step": 1, "exploitability": 0.5},
+            {"seed_index": 0, "update_step": every}, {"seed_index": 1, "update_step": every + 1},
+            {"seed_index": 0, "update_step": every + 2}, {"seed_index": 1, "final": 1.0}]
+    src = tmp_path / "results.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    dst = tmp_path / "out" / "thin.jsonl.gz"
+    A.thin_results(str(src), str(dst))
+    with gzip.open(dst, "rt") as f:
+        kept = [json.loads(line) for line in f]
+    assert kept == [recs[i] for i in (0, 2, 3, 4, 5, 6)]
 
 
 def test_exploiter_records_hand_values(tmp_path):

@@ -50,8 +50,11 @@ and duplicates (the latest run is used); settings without checkpoint or
 head-to-head outputs.
 
 bundle copies what a runs/<date>_<name>/ directory keeps into DEST: every
-final run's config.yaml and gzipped results.jsonl
-(runs/{setting}/{method}/{run}/), the checkpoint records, the head-to-head
+final run's config.yaml and results_thinned.jsonl.gz
+(runs/{setting}/{method}/{run}/; the records of results.jsonl with an exact
+evaluation, of every RESULTS_EVERY-th update, the last of each seed and those
+without an update_step: the full logs, up to ~100 MB gzipped per run, stay
+with the runs), the checkpoint records, the head-to-head
 JSON and markdown (not the per-game .npz), every exploiter run's
 config.yaml and evaluation.json, the plan (manifests, job lists, SLURM
 scripts), the logs and the summary.
@@ -435,6 +438,32 @@ def _copy_tree(src: str, dst: str, skip_ext: tuple[str, ...] = ()) -> None:
                 _copy(path, os.path.join(dst, os.path.relpath(path, src)))
 
 
+# bundle keeps the training records of every RESULTS_EVERY-th update (and see
+# thin_results): the exact evaluations run every 100 updates
+RESULTS_EVERY = 100
+
+
+def thin_results(src: str, dst: str) -> None:
+    """Writes to dst (gzipped) the lines of the results.jsonl src that carry an
+    exact evaluation, are of an update_step that is a multiple of
+    RESULTS_EVERY or the last one of their seed, or have no update_step."""
+    last = {}
+    with open(src) as f:
+        for line in f:
+            rec = json.loads(line)
+            if "update_step" in rec:
+                i = rec["seed_index"]
+                last[i] = max(last.get(i, rec["update_step"]), rec["update_step"])
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(src) as f, gzip.open(dst, "wt") as g:
+        for line in f:
+            rec = json.loads(line)
+            step = rec.get("update_step")
+            if ("exploitability" in rec or step is None or step % RESULTS_EVERY == 0
+                    or step == last[rec["seed_index"]]):
+                g.write(line)
+
+
 def bundle(manifest: str, out_dir: str, dest: str) -> None:
     """Copies the results into DEST (module docstring)."""
     settings = R.load_manifest(manifest)
@@ -444,10 +473,8 @@ def bundle(manifest: str, out_dir: str, dest: str) -> None:
             method = method_of[run_dir]
             target = os.path.join(dest, "runs", s.name, method, os.path.basename(run_dir))
             _copy(os.path.join(run_dir, "config.yaml"), os.path.join(target, "config.yaml"))
-            with open(os.path.join(run_dir, "results.jsonl"), "rb") as fi, gzip.open(
-                os.path.join(target, "results.jsonl.gz"), "wb"
-            ) as fo:
-                shutil.copyfileobj(fi, fo)
+            thin_results(os.path.join(run_dir, "results.jsonl"),
+                         os.path.join(target, "results_thinned.jsonl.gz"))
     _copy(manifest, os.path.join(dest, "manifest.json"))
     for sub, skip in (("checkpoints", ()), ("h2h", (".npz",)), ("plan", ()),
                       ("logs", ()), ("summary", ())):
