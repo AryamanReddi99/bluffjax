@@ -113,5 +113,19 @@
    "sl_num_steps_per_update": 1024,
    "sl_reservoir_capacity": 4000000
   }
+ },
+ "rnad": {
+  "config_index": 0,
+  "score": 0.08514636748027686,
+  "settings": {
+   "learning_rate": 5e-05,
+   "eta_reward_transform": 0.2,
+   "entropy_schedule_size": [
+    20000
+   ],
+   "target_network_avg": 0.001,
+   "nerd_beta": 2.0,
+   "c_vtrace": 1.0
+  }
  }
 }

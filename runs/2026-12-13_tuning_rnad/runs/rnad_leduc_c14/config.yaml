@@ -1,0 +1,34 @@
+num_update_steps: 888000
+num_envs: 280
+num_steps_per_env_per_update: 4
+policy_network_layers:
+- 256
+- 256
+learning_rate: 2.5e-05
+adam_b1: 0.0
+adam_b2: 0.999
+adam_eps: 1.0e-07
+clip_gradient: 10000
+target_network_avg: 0.00025
+entropy_schedule_size:
+- 5000
+entropy_schedule_repeats:
+- 1
+eta_reward_transform: 0.1
+nerd_beta: 2.0
+nerd_clip: 10000
+c_vtrace: 0.5
+eval_interval: 4000
+exact_eval_interval: 4000
+compare_episodes: 1000
+env_name: leduc_poker
+seed: 1000
+num_seeds: 3
+env_kwargs: {}
+project: bluffjax
+job_type: leduc_rnad_c14
+wandb: false
+save_checkpoints: true
+save_dir: /home/reddi/dmlr-work/tuning/runs/rnad_leduc_c14
+half_update_steps: 444000
+run_dir: /home/reddi/dmlr-work/tuning/runs/rnad_leduc_c14/leduc_rnad_c14_2026-12-12_22-43-21

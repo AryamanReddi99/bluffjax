@@ -1,0 +1,36 @@
+num_update_steps: 780000
+num_envs: 320
+num_steps_per_env_per_update: 4
+policy_network_layers:
+- 256
+- 256
+learning_rate: 0.0002
+adam_b1: 0.0
+adam_b2: 0.999
+adam_eps: 1.0e-07
+clip_gradient: 10000
+target_network_avg: 0.0005
+entropy_schedule_size:
+- 2500
+entropy_schedule_repeats:
+- 1
+eta_reward_transform: 0.1
+nerd_beta: 4.0
+nerd_clip: 10000
+c_vtrace: 1.0
+eval_interval: 1000
+exact_eval_interval: 5000
+compare_episodes: 1000
+env_name: goofspiel
+seed: 1000
+num_seeds: 3
+env_kwargs:
+  num_agents: 2
+  num_cards: 5
+project: bluffjax
+job_type: goofspiel_rnad_c9
+wandb: false
+save_checkpoints: true
+save_dir: /home/reddi/dmlr-work/tuning/runs/rnad_goofspiel_c9
+half_update_steps: 390000
+run_dir: /home/reddi/dmlr-work/tuning/runs/rnad_goofspiel_c9/goofspiel_rnad_c9_2026-12-12_22-15-06

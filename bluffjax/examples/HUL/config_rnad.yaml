@@ -7,12 +7,14 @@
 # A self-play hand lasts 9.7 steps on average (measured at 1e7 env steps; 256
 # hands: ~2480 transitions), so 640 envs x 4 steps = 2560 transitions per
 # learner step; 390000 learner steps = 1e9 env steps.
+# The method's settings are the frozen tuning configuration
+# (bluffjax/benchmarking/tuning/frozen.json: config 0, these defaults).
 num_update_steps: 390000  # learner steps; the half/ checkpoint after 195000
 num_envs: 640
 num_steps_per_env_per_update: 4
 
 policy_network_layers: [256, 256]
-learning_rate: 5e-5
+learning_rate: 5.0e-05
 adam_b1: 0.0
 adam_b2: 0.999
 adam_eps: 1e-7  # OpenSpiel's 10e-8
