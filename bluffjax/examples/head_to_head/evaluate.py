@@ -47,7 +47,7 @@ if negative, draw if zero. Two-player poker: chips, a draw is a split pot;
 Goofspiel: points (own minus the opponent's), a draw a tie; Bluff: +1 for
 emptying the hand first, -1 / (n - 1) if another player did, 0 (a draw) for
 a game cut off at the horizon; Kemps: the team's +1 / -1, 0 a draw (no
-winner by the horizon); Werewolf: the team's +10 / -10 (always a winner).
+call by the step limit); Werewolf: the team's +10 / -10 (always a winner).
 
 Statistics. A deal's value is the mean over its sides (the mirrored group,
 which cancels seat and deal luck); a pair's mean is the mean over its deals,

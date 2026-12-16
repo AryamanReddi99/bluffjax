@@ -64,7 +64,7 @@ RNAD = {"kuhn_poker": KUHN, "goofspiel": GOOFSPIEL, "kemps": KEMPS}
 SETTINGS = {
     "kuhn_poker": ("kuhn_poker", None, []),
     "goofspiel_4": ("goofspiel", 4, ["env_kwargs.num_cards=4"]),
-    "kemps": ("kemps", None, ["env_kwargs.max_game_steps=12"]),
+    "kemps": ("kemps", None, []),
 }
 U, ENVS, STEPS = 5, 8, 8  # self-play updates (half after 2), envs, steps per update
 SELFPLAY = [

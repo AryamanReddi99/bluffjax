@@ -1,8 +1,9 @@
 """
-Self-play PQN for Kemps: pqn_common.PQN on selfplay_common.kemps_game
-(bluffjax/examples/pqn_common.py and selfplay_common.py describe the algorithm,
-the evaluation, the run directory and the checkpoints). Hyperparameters in
-config_pqn.yaml.
+Self-play PQN for Kemps: pqn_common.PQN on
+selfplay_common.kemps_game (bluffjax/examples/pqn_common.py and
+selfplay_common.py describe the algorithm, the evaluation, the run directory
+and the checkpoints). Hyperparameters in config_pqn.yaml; its env_kwargs
+choose the rung of the curriculum (the full game by default).
 """
 
 import hydra

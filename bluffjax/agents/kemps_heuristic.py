@@ -1,38 +1,43 @@
-"""Scripted Kemps players that signal with or without a secret key.
+"""Scripted Kemps players: the reference a learner is measured against.
 
 make_kemps_heuristic(env, keyed, eavesdrop) returns a pure function
 `policy(rng, obs, avail) -> action` of one player's observation row and
-legal-action mask (vmap it over the players), the interface of every
-scripted policy. It reads only the observation, whose layout is
-Kemps.obs_from_state's, and never the environment state; the mask is not
-needed, as every action it picks is legal (a swap only of a rank in hand for
-a rank in the centre; tested in tests/test_kemps_heuristic.py).
+legal-action mask (vmap it over the players), the interface of every scripted
+policy. It reads only the observation, whose layout is Kemps.obs_from_state's,
+and never the environment state. The mask tells it which swaps exist; every
+action it picks is legal (tested in tests/test_kemps.py). rng is used for the
+pre-game tokens only.
 
-The player's hand state is one bit, code = 1 if it holds four of a kind.
-- Pre-game step: a uniformly random token (the only use of rng besides
-  tie-breaks).
-- Signal step: the signal (code + key) mod comm_dim with keyed=True, the
-  signal code with keyed=False (the fixed public convention).
-- Game step, in this order of preference:
-    KEMPS if the partner's latest signal, decoded with the team's convention,
-        says it holds four of a kind;
-    with eavesdrop=True, STOP KEMPS against the team of the first opponent
-        (nearest seat after the player) whose latest signal, read with the
-        fixed convention (the only one readable without the key), says it
-        holds four of a kind;
-    NOOP if the player holds four of a kind;
-    else collect the rank r with the most cards in hand (ties broken towards
-        a rank in the centre, then at random): if the centre has a card of r,
-        swap a card of the rank with the fewest cards in hand (other than r)
-        for it; else NOOP.
+Collecting is greedy. A hand is worth the sum, over its ranks, of the squared
+number of cards of the rank (four of a kind 16, three and one 10, two pairs
+8, ...). At a game step the player takes the swap that raises this value the
+most, the first in action order on ties (it gives its least valuable card and
+takes the most useful one), and passes when no swap raises it; so it keeps
+four of a kind once it holds them.
 
-The key of a signal is known to both partners and to nobody else. It is a
-pseudo-random function (jax.random.fold_in) of the sender's pre-game tokens,
-then the receiver's, then the centre cards. The pair's tokens are its secret;
-the centre makes the key change whenever a card moves (every swap or sweep),
-so that a change of hand never shows as a change of signal under a fixed
-key. A signal step and the game step after it see the same centre, so the
-partner decodes the latest signal with the key it was sent with.
+What the player does about four of a kind follows the env's rules:
+- call_about="self": it declares KEMPS as soon as it holds four of a kind.
+- call_about="partner" with a signal channel of two symbols or more: its hand
+  state is one bit, code = 1 if it holds four of a kind. At every signal step
+  it emits the symbol (code + key) mod comm_dim, and at a game step it
+  declares KEMPS if its partner's latest symbol, decoded the same way, says
+  the partner holds four of a kind.
+    keyed=False: key = 0, the fixed public convention (symbol 1 means four of
+        a kind), which the opponents can read too.
+    keyed=True: key = the sender's first pre-game token, which only its
+        partner sees. Tokens are drawn uniformly at random, so with
+        pregame_vocab a multiple of comm_dim a symbol by itself says nothing
+        about the hand. (Somebody who remembers a player's earlier symbols
+        sees the symbol change when the hand is completed; the observation
+        holds the latest symbol only.)
+- call_about="partner" without such a channel: it never declares KEMPS, as
+  nothing tells it about its partner's hand.
+- eavesdrop=True (two teams): it declares STOP KEMPS if an opponent's latest
+  symbol, read with the fixed public convention (the only one readable
+  without the key), says that opponent holds four of a kind. KEMPS comes
+  first when both apply.
+At a pre-game step it sends a uniformly random token, and at a signal step
+that it has no use for symbol 0.
 """
 
 from collections.abc import Callable
@@ -40,101 +45,112 @@ from collections.abc import Callable
 import jax
 import jax.numpy as jnp
 
-from bluffjax.environments.kemps.kemps import GAME, NUM_STEP_TYPES, PREGAME, SIGNAL, Kemps
+from bluffjax.environments.kemps.kemps import (
+    GAME,
+    GROUP_FEATURES,
+    HAND_SIZE,
+    MAX_TEAMS,
+    NUM_GROUPS,
+    NUM_STEP_TYPES,
+    PREGAME,
+    Kemps,
+)
 from bluffjax.utils.typing import BoolArray, FloatArray, IntArray, PRNGKeyArray
 
 Policy = Callable[[PRNGKeyArray, FloatArray, BoolArray], IntArray]
 
+SYMBOL_FOUR = 1  # the public convention's symbol for "I hold four of a kind"
+
 
 class ObsLayout:
-    """Slices of a Kemps observation row (Kemps.obs_from_state)."""
+    """Where each part of one player's observation row is (the order of
+    Kemps.obs_from_state)."""
 
     def __init__(self, env: Kemps) -> None:
-        d = env.deck_size
         self.env = env
-        self.hand = slice(0, d)
-        self.center = slice(d, 2 * d)
-        self.step_type = slice(2 * d, 2 * d + NUM_STEP_TYPES)
-        start = 2 * d + NUM_STEP_TYPES
-        self.pregame = slice(start, start + 2 * env.num_pregame_steps * env.pregame_vocab)
-        self.signals = slice(self.pregame.stop, env.obs_dim)
+        groups = NUM_GROUPS * GROUP_FEATURES
+        self.hand = slice(0, groups)
+        self.center = slice(groups, 2 * groups)
+        self.center_age = slice(2 * groups, 2 * groups + env.sweep_after)
+        self.step_type = slice(self.center_age.stop, self.center_age.stop + NUM_STEP_TYPES)
+        self.pregame = slice(
+            self.step_type.stop,
+            self.step_type.stop + 2 * env.num_pregame_steps * env.pregame_vocab,
+        )
+        # within self.pregame: the partner's tokens
+        self.partner_tokens = slice(
+            self.pregame.start + env.num_pregame_steps * env.pregame_vocab, self.pregame.stop
+        )
+        self.symbols = slice(self.pregame.stop, self.pregame.stop + 2 * MAX_TEAMS * env.comm_dim)
+        # within self.symbols: the partner's row, and the opponents' two rows
+        self.partner_symbol = slice(
+            self.symbols.start + env.comm_dim, self.symbols.start + 2 * env.comm_dim
+        )
+        self.opponent_symbols = slice(self.partner_symbol.stop, self.symbols.stop)
 
-    def pair_tokens(self, obs: FloatArray) -> IntArray:
-        """(2, num_pregame_steps) the pair's pre-game tokens, row 0 own, row 1
-        the partner's."""
-        env = self.env
-        one_hot = obs[self.pregame].reshape(2, env.num_pregame_steps, env.pregame_vocab)
-        return jnp.argmax(one_hot, axis=-1)
+    def groups(self, obs: FloatArray, part: slice) -> tuple[IntArray, IntArray]:
+        """The (4,) groups of `part` (self.hand or self.center): their number
+        of cards (0 where there is no group) and the number of cards of their
+        rank on the other side."""
+        features = obs[part].reshape(NUM_GROUPS, GROUP_FEATURES)
+        copies = (features[:, :NUM_GROUPS] * jnp.arange(1, NUM_GROUPS + 1)).sum(axis=1)
+        other = (features[:, NUM_GROUPS:] * jnp.arange(NUM_GROUPS)).sum(axis=1)
+        return copies.astype(jnp.int32), other.astype(jnp.int32)
 
-    def latest_signals(self, obs: FloatArray) -> tuple[IntArray, BoolArray]:
-        """(num_agents,) every player's latest signal, relative seats (row j
-        the player j seats after the observer), and whether it has one."""
-        env = self.env
-        one_hot = obs[self.signals].reshape(env.num_agents, env.signal_history, env.comm_dim)
-        latest = one_hot[:, 0]
-        return jnp.argmax(latest, axis=-1), latest.sum(axis=-1) > 0
+    def step_type_of(self, obs: FloatArray) -> IntArray:
+        return jnp.argmax(obs[self.step_type])
 
+    def first_tokens(self, obs: FloatArray) -> IntArray:
+        """(2,) the observer's and its partner's first pre-game token (0
+        before it is sent)."""
+        tokens = obs[self.pregame].reshape(2, self.env.num_pregame_steps, self.env.pregame_vocab)
+        return jnp.argmax(tokens[:, 0], axis=1)
 
-def signal_key(
-    env: Kemps, sender_tokens: IntArray, receiver_tokens: IntArray, center: FloatArray
-) -> IntArray:
-    """The key in 0..comm_dim-1 of a signal from `sender` to its partner
-    `receiver` sent with the centre `center` (binary, (deck_size,))."""
-    key = jax.random.PRNGKey(0)
-    for token in jnp.concatenate([sender_tokens, receiver_tokens]):
-        key = jax.random.fold_in(key, token)
-    for card in jnp.nonzero(center, size=env.num_center)[0]:
-        key = jax.random.fold_in(key, card)
-    return jax.random.randint(key, (), 0, env.comm_dim)
+    def latest_symbols(self, obs: FloatArray) -> tuple[IntArray, BoolArray]:
+        """(4,) the latest symbol of the observer, its partner and the two
+        opponents, and whether there is one."""
+        latest = obs[self.symbols].reshape(2 * MAX_TEAMS, self.env.comm_dim)
+        return jnp.argmax(latest, axis=1), latest.sum(axis=1) > 0
 
 
 def make_kemps_heuristic(env: Kemps, keyed: bool, eavesdrop: bool) -> Policy:
+    if keyed and env.num_pregame_steps == 0:
+        raise ValueError("keyed=True needs a pre-game step to draw the key in")
+    if eavesdrop and (env.num_teams == 1 or env.comm_dim <= SYMBOL_FOUR):
+        raise ValueError("eavesdrop=True needs an opposing team and its symbols")
     layout = ObsLayout(env)
-    n, k, R, S = env.num_agents, env.num_teams, env.num_ranks, env.num_suits
+    signals = env.call_about == "partner" and env.comm_dim > SYMBOL_FOUR
 
     def policy(rng: PRNGKeyArray, obs: FloatArray, avail: BoolArray) -> IntArray:
-        rng_token, rng_tie = jax.random.split(rng)
-        hand_counts = obs[layout.hand].reshape(R, S).sum(axis=-1)
-        center_counts = obs[layout.center].reshape(R, S).sum(axis=-1)
-        center = obs[layout.center]
-        step_type = jnp.argmax(obs[layout.step_type])
-        tokens = layout.pair_tokens(obs)
-        signals, has_signal = layout.latest_signals(obs)
-        code = (hand_counts >= 4).any().astype(jnp.int32)
+        held, _ = layout.groups(obs, layout.hand)
+        _, held_of_center = layout.groups(obs, layout.center)
+        has_four = held[0] == HAND_SIZE
 
-        # Pre-game: a random token.
-        token = env.pregame_offset + jax.random.randint(rng_token, (), 0, env.pregame_vocab)
+        # Change of the hand's value for swap (i, j): one card more of centre
+        # group j's rank, one card fewer of hand group i's.
+        change = ((2 * held_of_center + 1)[None, :] - (2 * held - 1)[:, None]).reshape(-1)
+        change = jnp.where(avail[: env.num_swaps], change, -1)
+        best = jnp.argmax(change)
+        action = jnp.where(change[best] > 0, best, env.action_pass)
 
-        # Signal: own hand state, keyed for the partner.
-        own_key = signal_key(env, tokens[0], tokens[1], center) if keyed else 0
-        signal = env.signal_offset + (code + own_key) % env.comm_dim
+        symbol = jnp.int32(0)
+        if signals or eavesdrop:
+            latest, present = layout.latest_symbols(obs)
+        if eavesdrop:
+            said_four = present[2:] & (latest[2:] == SYMBOL_FOUR)
+            action = jnp.where(said_four.any(), env.action_stop, action)
+        if env.call_about == "self":
+            action = jnp.where(has_four, env.action_kemps, action)
+        elif signals:
+            keys = layout.first_tokens(obs) if keyed else jnp.zeros(2, dtype=jnp.int32)
+            partner_code = (latest[1] - keys[1]) % env.comm_dim
+            action = jnp.where(present[1] & (partner_code == 1), env.action_kemps, action)
+            symbol = (has_four + keys[0]) % env.comm_dim
 
-        # Game: decode the partner, read the opponents with the fixed convention.
-        partner_key = signal_key(env, tokens[1], tokens[0], center) if keyed else 0
-        partner_four = has_signal[k] & ((signals[k] - partner_key) % env.comm_dim == 1)
-        rel = jnp.arange(n)
-        is_opponent = rel % k != 0
-        opp_four = is_opponent & has_signal & (signals == 1)
-        accused = jnp.argmax(opp_four)  # nearest such opponent
-        stop = env.action_kemps + accused % k
-
-        score = hand_counts + 0.5 * (center_counts > 0)
-        score = score + 1e-3 * jax.random.uniform(rng_tie, (R,))
-        target = jnp.argmax(score)
-        others = jnp.where((hand_counts > 0) & (jnp.arange(R) != target), hand_counts, R * S)
-        lose = jnp.argmin(others)
-        can_swap = (center_counts[target] > 0) & (others[lose] < R * S)
-        collect = jnp.where(can_swap & (code == 0), lose * R + target, env.action_noop)
-        game = jnp.where(
-            partner_four,
-            env.action_kemps,
-            jnp.where(eavesdrop & opp_four.any(), stop, collect),
-        )
-
-        action = jnp.select(
-            [step_type == PREGAME, step_type == SIGNAL, step_type == GAME],
-            [token, signal, game],
-        )
+        step_type = layout.step_type_of(obs)
+        token = jax.random.randint(rng, (), 0, env.pregame_vocab)
+        action = jnp.where(step_type == GAME, action, env.signal_offset + symbol)
+        action = jnp.where(step_type == PREGAME, env.pregame_offset + token, action)
         return action.astype(jnp.int32)
 
     return policy

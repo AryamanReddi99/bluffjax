@@ -211,13 +211,13 @@ def evaluate_kemps(
     rng: PRNGKeyArray,
 ) -> EvalResult:
     """Kemps: the learner plays both partners of one team, rotating over the
-    teams (and so the seats) from game to game, the baseline every other team.
-    The env pays both partners their team's reward, so the learner's return is
-    its team's: win if positive (the other team took the letter), loss if
-    negative, draw if zero (a real deal or a hand cut off at the horizon)."""
+    teams (and so the seats) from game to game, the baseline the other team
+    (with one team there is none, and the learner plays every seat). The env
+    pays both partners their team's reward, so the learner's return is its
+    team's: win if positive, loss if negative, draw if zero (a hand that
+    reached the step limit without a call)."""
     rng_seats, rng_play = jax.random.split(rng)
-    team_of_seat = env._team_id(jnp.arange(env.num_agents))
-    seats = rotating_teams(rng_seats, num_games, team_of_seat, env.num_teams)
+    seats = rotating_teams(rng_seats, num_games, env.team, env.num_teams)
     record = play_games(
         env, learner, learner_params, baseline, baseline_params, seats, rng_play
     )

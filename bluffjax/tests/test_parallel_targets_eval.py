@@ -3,10 +3,11 @@
 
 - selfplay_sc.per_agent_gae and per_agent_q_lambda_targets against a
   brute-force forward reference on training-style Goofspiel and Kemps
-  rollouts (auto-resets, rollout cut-offs, hands cut off at the horizon,
-  team rewards) and on crafted trajectories with hand-computed values;
-- Kemps truncations (done without absorbing) against an oracle (the same
-  step without a horizon);
+  rollouts (auto-resets, rollout cut-offs, team rewards; hands cut off
+  without an end, a truncation, by CutOffKemps: no registered
+  simultaneous-move game has one) and on crafted trajectories with
+  hand-computed values;
+- Kemps ends every hand in an absorbing state, the step limit included;
 - eval_common: the seat and team rotation, the win / loss / draw accounting
   and the printed summary, the Goofspiel (two and three players) and Kemps
   evaluations.
@@ -18,9 +19,22 @@ import jax.numpy as jnp
 import pytest
 
 from bluffjax import make
-from bluffjax.environments.kemps.kemps import GAME, PREGAME, SIGNAL, Kemps
+from bluffjax.environments.kemps.kemps import Kemps
 
 KEY = jax.random.PRNGKey(0)
+
+
+class CutOffKemps(Kemps):
+    """Kemps with a hand cut off after `cut` env steps if it has not ended by
+    then: done without absorbing, a truncation."""
+
+    def __init__(self, cut: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.cut = cut
+
+    def step_env(self, rng, state, action):
+        next_state, obs, reward, absorbing, done, info = super().step_env(rng, state, action)
+        return next_state, obs, reward, absorbing, done | (next_state.timestep >= self.cut), info
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +63,7 @@ def kemps_policy_logits(env, mask, p_declare):
     """Random legal actions; a declaration is chosen with weight p_declare
     relative to every other legal action (p_declare = 0: never declare)."""
     actions = jnp.arange(env.num_actions)
-    declare = (actions >= env.action_kemps) & (actions < env.num_game_actions)
+    declare = (actions == env.action_kemps) | (actions == env.action_stop)
     weight = jnp.where(declare, jnp.log(jnp.maximum(p_declare, 1e-30)), 0.0)
     weight = jnp.where(declare & (p_declare == 0), -jnp.inf, weight)
     return jnp.where(mask, weight, -jnp.inf)
@@ -58,23 +72,9 @@ def kemps_policy_logits(env, mask, p_declare):
 def training_rollout(env, num_envs, num_steps, seed, p_declare=None):
     """Random play with env.step, as in training; returns numpy arrays
     reward (T, N, P), done (T, N), truncated (T, N, P) (selfplay_common.make_train's rule),
-    truncated_oracle (T, N) and game_length (T, N)."""
+    truncated_oracle (T, N) (Kemps: the hand had not ended by itself) and
+    game_length (T, N)."""
     is_kemps = isinstance(env, Kemps)
-    big = (
-        Kemps(
-            num_agents=env.num_agents,
-            num_ranks=env.num_ranks,
-            hand_size=env.hand_size,
-            num_suits=env.num_suits,
-            num_pregame_steps=env.num_pregame_steps,
-            pregame_vocab=env.pregame_vocab,
-            comm_dim=env.comm_dim,
-            signal_history=env.signal_history,
-            max_game_steps=10**8,
-        )
-        if is_kemps
-        else None
-    )
 
     @jax.jit
     def run(key):
@@ -93,10 +93,10 @@ def training_rollout(env, num_envs, num_steps, seed, p_declare=None):
             ns, _, reward, absorbing, done, _ = jax.vmap(env.step)(keys, s, action)
             truncated = done[:, None] & ~absorbing
             if is_kemps:
-                # oracle: the same step (same env rng) without a horizon
+                # oracle: the same step (same env rng) without the cut
                 step_keys = jax.vmap(lambda k: jax.random.split(k)[0])(keys)
-                done_big = jax.vmap(big.step_env)(step_keys, s, action)[4]
-                oracle = done & ~done_big
+                ended = jax.vmap(lambda k, s, a: Kemps.step_env(env, k, s, a)[4])(step_keys, s, action)
+                oracle = done & ~ended
             else:
                 oracle = jnp.zeros_like(done)
             length = length + 1
@@ -115,17 +115,13 @@ def training_rollout(env, num_envs, num_steps, seed, p_declare=None):
 
 @pytest.fixture(scope="module")
 def rollouts():
-    """Training-style rollouts: Goofspiel with 2 and 3 players, Kemps with 4
-    and 6 players, horizons short enough for many cut-offs."""
+    """Training-style rollouts: Goofspiel with 2 and 3 players, Kemps with
+    two teams and with one, cut off early enough for many truncations."""
     out = {}
     out["goofspiel_2p"] = training_rollout(make("goofspiel", num_agents=2), 6, 60, 0)
     out["goofspiel_3p"] = training_rollout(make("goofspiel", num_agents=3), 5, 55, 1)
-    out["kemps_4p"] = training_rollout(
-        make("kemps", num_agents=4, max_game_steps=3), 12, 80, 2, p_declare=0.2
-    )
-    out["kemps_6p"] = training_rollout(
-        make("kemps", num_agents=6, max_game_steps=2), 10, 60, 3, p_declare=0.15
-    )
+    out["kemps_2t"] = training_rollout(CutOffKemps(7), 12, 80, 2, p_declare=0.2)
+    out["kemps_1t"] = training_rollout(CutOffKemps(9, num_teams=1), 10, 80, 3, p_declare=0.5)
     return out
 
 
@@ -211,9 +207,9 @@ def _broadcast_done(done, reward):
 def _value_cases(rng, reward, lam):
     """(values, last values, gamma, lambda, atol) to test with. Halves with
     gamma 1 and lambda 0.5 keep float32 arithmetic exact in these short games
-    when the rewards are dyadic (2 players or 2 teams), so the targets must be
-    identical to the float64 reference; otherwise (Kemps with 3 teams pays
-    3/2 * (1/3 - 1) in float32, random floats) they can differ by rounding."""
+    when the rewards are dyadic (2 players, Kemps), so the targets must be
+    identical to the float64 reference; otherwise (3 players, random floats)
+    they can differ by rounding."""
     dyadic = (reward * 64 == np.round(reward * 64)).all()
     halves = lambda shape: rng.integers(-8, 9, shape).astype(np.float32) / 2
     normal = lambda shape: rng.normal(size=shape).astype(np.float32)
@@ -233,17 +229,20 @@ def test_rollouts_have_the_cases_we_need(rollouts):
         if name.startswith("kemps"):
             cut = truncated.any(-1)
             assert cut.sum() > 20 and (done & ~cut).sum() > 20, name
-            # partners are paid the same, the teams' rewards sum to zero
+            np.testing.assert_array_equal(truncated, np.broadcast_to(oracle[..., None], truncated.shape))
+            assert (reward[oracle] == 0).all()
+            # partners are paid the same; two teams' rewards sum to zero
             k = P // 2
             np.testing.assert_array_equal(reward[..., :k], reward[..., k:])
-            np.testing.assert_allclose(reward.sum(-1), 0.0, atol=1e-6)
+            if name == "kemps_2t":
+                np.testing.assert_array_equal(reward.sum(-1), 0.0)
             assert (reward[done & ~cut] != 0).all(axis=-1).mean() > 0.9
         else:
             assert not truncated.any(), name
             assert (length[done] == 13).all(), name
 
 
-@pytest.mark.parametrize("name", ["goofspiel_2p", "goofspiel_3p", "kemps_4p", "kemps_6p"])
+@pytest.mark.parametrize("name", ["goofspiel_2p", "goofspiel_3p", "kemps_2t", "kemps_1t"])
 def test_per_agent_gae_matches_brute_force(sc, rollouts, name):
     reward, done, truncated, _, _ = rollouts[name]
     dones = _broadcast_done(done, reward)
@@ -266,7 +265,7 @@ def test_per_agent_gae_matches_brute_force(sc, rollouts, name):
     np.testing.assert_array_equal(ref_valid, ~truncated)
 
 
-@pytest.mark.parametrize("name", ["goofspiel_2p", "goofspiel_3p", "kemps_4p", "kemps_6p"])
+@pytest.mark.parametrize("name", ["goofspiel_2p", "goofspiel_3p", "kemps_2t", "kemps_1t"])
 def test_per_agent_q_lambda_matches_brute_force(sc, rollouts, name):
     reward, done, truncated, _, _ = rollouts[name]
     dones = _broadcast_done(done, reward)
@@ -368,41 +367,24 @@ def test_per_agent_q_lambda_crafted(sc):
 
 
 # =============================================================================
-# Kemps truncations at the horizon
+# Kemps never truncates
 # =============================================================================
 
 
-@pytest.mark.parametrize("name", ["kemps_4p", "kemps_6p"])
-def test_kemps_cutoff_matches_oracle(rollouts, name):
-    reward, done, truncated, oracle, length = rollouts[name]
-    np.testing.assert_array_equal(truncated, np.broadcast_to(oracle[..., None], truncated.shape))
-    horizon = {"kemps_4p": 2 + 2 * 3, "kemps_6p": 2 + 2 * 2}[name]  # env steps
-    assert (length[oracle] == horizon).all()
-    assert (reward[oracle] == 0).all()
-    assert (length[done] <= horizon).all()
-
-
-@pytest.mark.parametrize("max_game_steps, cut", [(8, True), (9, False), (20, False)])
-def test_kemps_real_deal_is_not_a_cutoff(max_game_steps, cut):
-    """Everybody plays NOOP at every game step: 8 sweeps empty the 32-card
-    stock, the 9th all-NOOP game step is a real deal (absorbing). With 8 game
-    steps the hand is truncated first (not absorbing)."""
-    env = make("kemps", num_agents=4, max_game_steps=max_game_steps)
-    state, _ = env.reset(KEY)
-    step = jax.jit(env.step_env)
-    noop = jnp.full((4,), env.action_noop, jnp.int32)
-    token = {PREGAME: env.pregame_offset, SIGNAL: env.signal_offset}
-    game_steps = 0
-    for t in range(env.horizon):
-        kind = int(env.step_type(state.timestep))
-        action = noop if kind == GAME else jnp.full((4,), token[kind], jnp.int32)
-        game_steps += kind == GAME
-        state, _, reward, absorbing, done, _ = step(KEY, state, action)
-        if done:
-            break
-    assert game_steps == min(max_game_steps, 9) and bool(done)
-    np.testing.assert_array_equal(np.asarray(reward), 0.0)
-    assert bool(absorbing.any()) == (not cut)
+@pytest.mark.parametrize("env_kwargs", [{}, {"num_teams": 1}, {"comm_dim": 0}])
+def test_kemps_ends_every_hand_in_an_absorbing_state(env_kwargs):
+    """Random play that never calls: every hand lasts the horizon and ends at
+    the step limit, without reward, absorbing for every player. With calls a
+    hand ends earlier, absorbing too."""
+    env = make("kemps", **env_kwargs)
+    for p_declare, lasts_the_horizon in ((0.0, True), (0.2, False)):
+        reward, done, truncated, _, length = training_rollout(env, 16, 3 * env.horizon, 4, p_declare)
+        assert done.sum() >= 2 * 16 and not truncated.any()
+        assert (length[done] <= env.horizon).all()
+        if lasts_the_horizon:
+            assert (length[done] == env.horizon).all() and (reward == 0).all()
+        else:
+            assert (length[done] < env.horizon).any() and (reward != 0).any()
 
 
 # =============================================================================
@@ -415,15 +397,23 @@ def test_rotating_seats_and_teams(ec):
     assert (seats.sum(1) == 1).all()
     idx = seats.argmax(1)
     np.testing.assert_array_equal(idx, (idx[0] + np.arange(10)) % 3)
-    env = make("kemps", num_agents=6)
-    team_of_seat = env._team_id(jnp.arange(6))
-    teams = np.asarray(ec.rotating_teams(KEY, 9, team_of_seat, env.num_teams))
+    env = make("kemps")
+    teams = np.asarray(ec.rotating_teams(KEY, 9, env.team, env.num_teams))
     assert (teams.sum(1) == 2).all()
     for g in range(9):
         a, b = np.flatnonzero(teams[g])
-        assert int(env._partner_idx(a)) == b  # the learner plays a team of partners
+        assert int(env.partner[a]) == b  # the learner plays a team of partners
     first = np.flatnonzero(teams[:, 0])
-    np.testing.assert_array_equal(np.diff(first), 3)
+    np.testing.assert_array_equal(np.diff(first), 2)
+    # three teams of two (seat i in team i % 3)
+    teams = np.asarray(ec.rotating_teams(KEY, 9, jnp.arange(6) % 3, 3))
+    assert (teams.sum(1) == 2).all()
+    for g in range(9):
+        a, b = np.flatnonzero(teams[g])
+        assert b == a + 3
+    np.testing.assert_array_equal(np.diff(np.flatnonzero(teams[:, 0])), 3)
+    # one team: the learner plays every seat
+    np.testing.assert_array_equal(np.asarray(ec.rotating_teams(KEY, 3, jnp.zeros(2, jnp.int32), 1)), 1)
 
 
 def test_eval_metrics(ec):
@@ -530,9 +520,8 @@ def test_goofspiel_evaluation_three_players(ec):
     assert abs(win.mean() - 1 / 3) < 0.05
 
 
-@pytest.mark.parametrize("max_game_steps", [3, 200])
-def test_kemps_evaluation(ec, max_game_steps):
-    env = make("kemps", num_agents=4, max_game_steps=max_game_steps)
+def test_kemps_evaluation(ec):
+    env = make("kemps")
     horizon = env.horizon  # env steps
     rand = _random_policy(ec)
 
@@ -547,25 +536,40 @@ def test_kemps_evaluation(ec, max_game_steps):
     np.testing.assert_array_equal(win + loss + draw, 1.0)
     assert (np.asarray(result.length) <= horizon).all()
     np.testing.assert_array_equal(np.asarray(result.ret)[draw == 1], 0.0)
-    if max_game_steps == 200:
-        assert abs(win.mean() - loss.mean()) < 5 * 2 * np.sqrt(0.25 / n)
+    assert abs(win.mean() - loss.mean()) < 5 * 2 * np.sqrt(0.25 / n)
     result = jax.jit(
         lambda k: ec.evaluate_kemps(env, never_declare, None, never_declare, None, 64, k)
     )(KEY)
-    # nobody declares (and an all-NOOP real deal is all but impossible):
-    # every hand is cut off at the horizon, a draw
+    # nobody declares: every hand reaches the step limit, a draw
     np.testing.assert_array_equal(np.asarray(result.draw), 1.0)
     np.testing.assert_array_equal(np.asarray(result.length), horizon)
     result = jax.jit(
         lambda k: ec.evaluate_kemps(env, never_declare, None, rand, None, n, k)
     )(KEY)
-    if max_game_steps == 200:  # random players' calls are almost always wrong
-        assert float(result.win.mean()) > 0.9
+    # random players' calls are almost always wrong
+    assert float(result.win.mean()) > 0.9
     # partners are paid the same, the teams opposite amounts
-    seats = ec.rotating_teams(KEY, 64, env._team_id(jnp.arange(4)), 2)
+    seats = ec.rotating_teams(KEY, 64, env.team, 2)
     record = jax.jit(
         lambda k: ec.play_games(env, never_declare, None, rand, None, seats, k)
     )(KEY)
     returns = np.asarray(record.returns)
     np.testing.assert_array_equal(returns[:, :2], returns[:, 2:])
     np.testing.assert_array_equal(returns[:, 0], -returns[:, 1])
+
+
+def test_kemps_evaluation_of_one_team(ec):
+    """With one team the learner plays every seat: the pair's own hands."""
+    env = make("kemps", num_teams=1)
+    rand = _random_policy(ec)
+
+    def never_declare(params, obs, mask, rng):
+        return jax.random.categorical(rng, kemps_policy_logits(env, mask, 0.0))
+
+    # the baseline has no seat: the result is the learner's whoever it is
+    result = jax.jit(lambda k: ec.evaluate_kemps(env, rand, None, never_declare, None, 500, k))(KEY)
+    win, loss, draw = map(np.asarray, (result.win, result.loss, result.draw))
+    np.testing.assert_array_equal(win + loss + draw, 1.0)
+    assert loss.mean() > 0.5  # a random pair's calls are mostly wrong
+    result = jax.jit(lambda k: ec.evaluate_kemps(env, never_declare, None, rand, None, 64, k))(KEY)
+    np.testing.assert_array_equal(np.asarray(result.draw), 1.0)

@@ -1,8 +1,9 @@
 """
-Self-play magnetic mirror descent (MMD) for Kemps: mmd_common.MMD on selfplay_common.kemps_game
-(bluffjax/examples/mmd_common.py and selfplay_common.py describe the algorithm,
-the evaluation, the run directory and the checkpoints). Hyperparameters in
-config_mmd.yaml.
+Self-play magnetic mirror descent (MMD) for Kemps: mmd_common.MMD on
+selfplay_common.kemps_game (bluffjax/examples/mmd_common.py and
+selfplay_common.py describe the algorithm, the evaluation, the run directory
+and the checkpoints). Hyperparameters in config_mmd.yaml; its env_kwargs
+choose the rung of the curriculum (the full game by default).
 """
 
 import hydra

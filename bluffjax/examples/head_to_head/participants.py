@@ -196,8 +196,8 @@ def heuristic_agent(env_id: str, env) -> Callable:
     """The game's scripted agent, fn(rng, obs, avail) -> action:
     bluffjax.agents.heuristic_policy for the seven games ported from the
     demo; Bluff: bluff_heuristic.make_policy; Kemps: make_kemps_heuristic
-    with keyed signals and no eavesdropping (an eavesdropper reads random
-    signals as four of a kind and loses to Random, -0.72 per hand); Werewolf:
+    with keyed symbols and no eavesdropping (an eavesdropper reads random
+    symbols as four of a kind and loses to Random, -0.30 per hand); Werewolf:
     make_team_policy of the informed village and the counter-claiming
     werewolves."""
     if env_id == "bluff":

@@ -1,8 +1,9 @@
 """
-Self-play PPO for Kemps: ppo_common.PPO on selfplay_common.kemps_game
-(bluffjax/examples/ppo_common.py and selfplay_common.py describe the algorithm,
-the evaluation, the run directory and the checkpoints). Hyperparameters in
-config_ppo.yaml.
+Self-play PPO for Kemps: ppo_common.PPO on
+selfplay_common.kemps_game (bluffjax/examples/ppo_common.py and
+selfplay_common.py describe the algorithm, the evaluation, the run directory
+and the checkpoints). Hyperparameters in config_ppo.yaml; its env_kwargs
+choose the rung of the curriculum (the full game by default).
 """
 
 import hydra

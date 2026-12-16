@@ -71,7 +71,7 @@ Beyond OpenSpiel's two-player turn-based games:
   as the opponent turns of v-trace (their regularisation terms and
   importance weights included, as for any turn-based game).
 - Truncation. An episode that the env cuts off at its horizon (done without
-  absorbing, e.g. Bluff at `horizon`, Kemps at max_game_steps) has no known
+  absorbing, e.g. Bluff at `horizon`) has no known
   outcome, as in selfplay_common: the last decision of every player it was
   cut off for is left out of both losses (`known_outcome`), and v-trace
   gives that decision its own value as the target (no importance weight past
@@ -435,10 +435,11 @@ def regularisation_weights(
     """(*acting.shape, num_players): the weight of the acting player's
     regularisation term in the reward of every player of one env, +1 for
     the acting player and its partners and -1 / (num_teams - 1) for the
-    others (OpenSpiel's +1 / -1 with two teams). team: (num_players,) team
-    of every player; acting: the acting player(s), any shape."""
+    others (OpenSpiel's +1 / -1 with two teams; with one team there are no
+    others). team: (num_players,) team of every player; acting: the acting
+    player(s), any shape."""
     same = team == team[acting][..., None]
-    return jnp.where(same, 1.0, -1.0 / (num_teams - 1))
+    return jnp.where(same, 1.0, -1.0 / max(num_teams - 1, 1))
 
 
 def renormalize(loss: FloatArray, mask: FloatArray) -> FloatArray:

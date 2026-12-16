@@ -1,303 +1,496 @@
-"""Plain-Python reference implementation of the Kemps environment described in rules.md.
+"""Independent, plain-Python reference implementation of the Kemps environment described in
+bluffjax/environments/kemps/rules.md.
 
-Written only from rules.md, for differential testing. Slow on purpose: every rule is a few lines that can be
-read against the spec. Interpretations of unclear points are listed in AMBIGUITIES.md (tagged [A1], [A2], ...).
+Written only from rules.md, for differential testing against the JAX environment. Slow on purpose: every
+rule is a few lines that can be read against the spec. Plain Python + numpy only.
 
 Interface
 ---------
-env = KempsReference(num_agents=4, num_ranks=13, num_suits=4, hand_size=4, num_pregame_steps=2,
-                     pregame_vocab=8, comm_dim=2, signal_history=4, max_game_steps=200)
-env.reset_from_deal(deal)          # deal: dict, see below
-env.legal_actions()                # bool (num_agents, num_actions); all False once done
-env.observation()                  # float32 (num_agents, obs_dim), relative to each observer
-rewards = env.step(actions, chooser)   # float32 (num_agents,)
-env.done, env.absorbing, env.truncated, env.step_type, env.obs_dim, env.num_actions, env.horizon
+env = KempsReference(num_teams=2, num_ranks=8, num_pregame_steps=1, pregame_vocab=4, comm_dim=4,
+                     call_about="partner", sweep_after=3, step_limit=10)
+env.reset_from_deal(deal)               # deal: dict, see below
+env.legal_actions()                     # bool (num_agents, num_actions); all False once the hand is done
+env.observation()                       # float32 (num_agents, obs_dim), each row relative to its observer
+rewards = env.step(actions, chooser)    # float32 (num_agents,)
+env.num_agents, env.obs_dim, env.num_actions, env.horizon, env.done, env.step_type
+
+State (all public, by rank, suits never matter):
+  env.hands[i][r]   cards of rank r in player i's hand          env.centre[r]  cards of rank r in the centre
+  env.stock[r]      cards of rank r in the stock                env.centre_clock  game steps played on this centre
+  env.tokens[i][s]  token player i sent at pre-game step s, or None
+  env.symbols[i]    player i's latest symbol, or None           env.t / env.game_steps  env / game steps played
+  env.end_reason    None, "kemps", "stop_kemps" or "step_limit"
 
 The deal
 --------
-`deal` is a dict with keys
-  "hands":  sequence of num_agents sequences, hands[i] = the hand_size card ids dealt to player i;
-  "centre": sequence of the 4 card ids of the first face-up centre;
-  "stock":  sequence of the remaining card ids, in draw order (stock[0] is drawn first).
-Every card id 0..deck_size-1 must appear exactly once in hands + centre + stock. `deal_from_deck(deck)` builds
-this dict from one shuffled deck order (player 0's hand first, then player 1's, ..., then the centre, then
-the stock) [A1].
+deal = {"hands": [[rank, rank, rank, rank] per player], "centre": [4 ranks], "stock": [ranks of the rest]}
+Ranks are ints 0..num_ranks-1. Every rank must appear exactly four times in hands + centre + stock. The
+stock is a multiset: its order carries no meaning.
 
 The chooser
 -----------
-`step(actions, chooser)` calls `chooser(kind, options)` for every random event of the step. There is one kind:
+`step(actions, chooser)` calls `chooser(kind, options)` for every random event of the step:
   "player_order": options = list(range(num_agents)); must return a permutation of it, the step's player
-                  order (first element acts first). Drawn once at EVERY step, of every type, as rules.md says
-                  the env does, even though pre-game and signal steps do not use it [A2].
+                  order (first to act first). Called once at EVERY step, of every type, before anything else.
+  "sweep_draw":   called only when a sweep happens in this step; options = the current stock as a sorted
+                  list of ranks (before the swept cards join it); must return the list of the four ranks
+                  drawn from the stock (a sub-multiset of options). Those four cards become the new centre
+                  and the swept centre cards join the stock.
+
+Ambiguities
+-----------
+Points where rules.md is ambiguous or silent, and the reading chosen here. The same labels tag the code.
+
+Seats and teams
+[A1]  One team: rules.md gives the seating for two teams only. With one team there are two seats, 0 and 1,
+      partners of each other. In general partner(i) = (i + num_teams) mod num_agents, team(i) = i mod
+      num_teams, which is "i + 2 (mod 4)" and teams {0, 2}, {1, 3} with two teams.
+[A2]  "The two opponents in seat order after the observer" (symbols block): the seats met going up from the
+      observer, (i + 1) mod 4 then (i + 3) mod 4. For seat 3 that is seat 0 then seat 2, not "0, 2 sorted by
+      absolute seat" (same thing here) and not "2 then 0"; for seat 2 it is seat 3 then seat 1.
+
+Groups
+[A3]  Remaining ties between groups "are broken by rank index": the LOWER rank index comes first, in the
+      hand's list and in the centre's list alike (the centre list sorts its two counts descending, but the
+      rank tie-break is still ascending). This never changes an observation but it does decide which rank a
+      swap action moves.
+[A4]  Groups are computed from the cards as they are at the start of the step (what the observation
+      showed). An action's groups are turned into ranks once, before any swap of the step; a swap is then
+      "give one card of rank g, take one card of rank c" and is not re-read against the changed centre.
+[A5]  "Centre group j" in a swap action is group j of the acting player's own listing of the centre (the
+      centre's groups are listed "for each observer").
+
+Observation
+[A6]  Order inside a hand group's 8 values: first the one-hot of cards held (index = cards - 1, so 4 values
+      for 1..4), then the one-hot of cards of that rank in the centre (index = cards, 0..3). This is fixed
+      by "value 3 of the observation is 1 exactly [with four of a kind]". Centre groups mirror it: first
+      cards in the centre (index = cards - 1), then cards of that rank the observer holds (index = cards).
+      A group that exists therefore has exactly two ones; group k of a part starts at 8 * k.
+[A7]  Centre clock: one-hot of size sweep_after, index = game steps already played on the current centre
+      (0 right after the deal and right after a sweep). It never reaches sweep_after because the centre is
+      swept at the end of that step [A17].
+[A8]  Step type one-hot: index 0 pre-game, 1 signal, 2 game, the type of the step about to be played.
+[A9]  Pre-game tokens block: flattened as [who][pre-game step][token], who = observer then partner; the
+      row of pre-game step s is the one-hot of the token sent at that step, zeros until it is sent.
+[A10] Symbols block: flattened as [player][symbol], players = observer, partner, opponent (i + 1),
+      opponent (i + 3) [A2]. Always 4 * comm_dim wide; with one team the last two rows are zeros.
+[A11] Before the deal is revealed: the hand groups, centre groups and centre clock are all zeros exactly
+      when the step about to be played is a pre-game step. The observation that follows the last pre-game
+      step already shows the cards. Step type and tokens are shown as usual. With num_pregame_steps=0 the
+      reset observation shows the cards.
+[A12] Observation once the hand is done: built by the same rules from the final state. The cards are those
+      left by the last step [A19] [A20], and the step type is the one that would have come next (the step
+      counter advances on the last step too). rules.md does not say what a terminal observation holds.
+
+Actions
+[A13] Illegal or out-of-range actions. Pre-game step: anything but a token action is "no token" (the row
+      stays zeros). Signal step: anything but a symbol action is "no symbol": the player's latest symbol is
+      cleared (zeros), not kept from the previous signal step. Game step: anything that is not a legal
+      game action is a pass. That covers token and symbol actions, numbers outside [0, num_actions), a
+      swap whose hand group or centre group does not exist or whose two groups are of the same rank, and
+      STOP KEMPS with one team. Such a pass counts as a pass for "every player passes" [A16].
+[A14] Symbols are zeros before the first signal step and are otherwise untouched by game steps and sweeps:
+      a symbol stays until the same player's action at the next signal step replaces (or clears) it.
+
+Game step: order of events
+[A15] Order: (1) the player order is drawn; (2) actions are read against the start-of-step cards [A4];
+      (3) declarations; if there is none, (4) swaps in player order, (5) the centre clock and the game-step
+      count advance, (6) sweep if due, (7) step limit.
+[A16] Swaps are carried out one player at a time in the player order, each on the centre left by the
+      players before it. A swap goes through if the centre still holds a card of the wanted rank when the
+      player's turn comes, otherwise it does nothing. So with two cards of a rank in the centre, two
+      players who want that rank both get one; and a card that an earlier player has just given to the
+      centre can be taken by a later player who asked for that rank. (The other reading, in which only the
+      cards lying in the centre at the start of the step can be taken, differs in that last case only.)
+      The card given is always available: nobody else touches a player's hand. A swap that does nothing
+      is still not a pass: "every player passes" looks at the actions chosen [A13], not at their effect.
+[A17] Sweep: after the swaps the centre clock goes up by one; the centre is swept if every player passed
+      at this step or the clock has reached sweep_after. The four new cards are drawn from the stock as it
+      is BEFORE the swept cards join it, so a swept card cannot come straight back. The clock restarts at
+      0. An all-pass sweep can happen at any clock value. With sweep_after=1 every game step sweeps.
+[A18] Declarations: "four of a kind" is a hand of four cards of one rank. KEMPS is right iff the judged
+      player (partner or caller, per call_about) holds it; STOP KEMPS is right iff at least one of the two
+      players of the other team holds it. Only the first declaration in the player order is judged; later
+      ones of the same step are ignored, whatever they are and whoever is right. Rewards: +1 to both
+      players of the caller's team if right, -1 if wrong, the opposite to the other team if there is one.
+[A19] A step with a declaration: the hand ends at once on the start-of-step cards. No swap is carried out
+      (by anyone, including players who did not declare), the centre clock does not advance and no sweep
+      happens, even if this was the centre's sweep_after-th step; "sweep_draw" is not called. The env-step
+      and game-step counters do advance.
+[A20] Step limit: the step_limit-th game step is played in full, including its swaps and its sweep if one
+      is due ("sweep_draw" is called), and then the hand ends with zero reward. A declaration at that step
+      counts as usual: the limit only ends hands "without one".
+[A21] `done` is set by a declaration or the step limit only, so it is always a true end (never a cut-off);
+      the hand cannot be stepped after it and legal_actions() is all False.
 """
+
+from typing import Callable
 
 import numpy as np
 
-PREGAME, SIGNAL, GAME = 0, 1, 2  # step types, in the order of the observation's one-hot
+PREGAME, SIGNAL, GAME = 0, 1, 2  # step types, in the order of the observation's one-hot [A8]
+
+HAND_SIZE = 4
 CENTRE_SIZE = 4
+CARDS_PER_RANK = 4
+MAX_GROUPS = 4  # four cards make at most four groups
+GROUP_OBS = 8  # values per group in the observation
 
+ACTION_PASS = 16
+ACTION_KEMPS = 17
+ACTION_STOP_KEMPS = 18
+SIGNAL_OFFSET = 19  # symbol s is action 19 + s; token m is action 19 + comm_dim + m
 
-def deal_from_deck(deck, num_agents=4, hand_size=4):
-    """Split one shuffled deck order into the `deal` dict of reset_from_deal [A1]."""
-    deck = [int(c) for c in deck]
-    hands = [deck[i * hand_size:(i + 1) * hand_size] for i in range(num_agents)]
-    start = num_agents * hand_size
-    return {"hands": hands, "centre": deck[start:start + CENTRE_SIZE], "stock": deck[start + CENTRE_SIZE:]}
+Chooser = Callable[[str, list[int]], list[int]]
 
 
 class KempsReference:
-    def __init__(self, num_agents=4, num_ranks=13, num_suits=4, hand_size=4, num_pregame_steps=2,
-                 pregame_vocab=8, comm_dim=2, signal_history=4, max_game_steps=200):
-        assert num_agents % 2 == 0 and num_agents >= 4
-        self.num_agents = num_agents
+    def __init__(
+        self,
+        num_teams: int = 2,
+        num_ranks: int = 8,
+        num_pregame_steps: int = 1,
+        pregame_vocab: int = 4,
+        comm_dim: int = 4,
+        call_about: str = "partner",
+        sweep_after: int = 3,
+        step_limit: int = 10,
+    ) -> None:
+        assert num_teams in (1, 2)
+        assert call_about in ("partner", "self")
+        assert num_pregame_steps >= 0 and pregame_vocab >= 0 and comm_dim >= 0
+        assert sweep_after >= 1 and step_limit >= 1
+        self.num_teams = num_teams
         self.num_ranks = num_ranks
-        self.num_suits = num_suits
-        self.hand_size = hand_size
         self.num_pregame_steps = num_pregame_steps
         self.pregame_vocab = pregame_vocab
         self.comm_dim = comm_dim
-        self.signal_history = signal_history
-        self.max_game_steps = max_game_steps
+        self.call_about = call_about
+        self.sweep_after = sweep_after
+        self.step_limit = step_limit
 
-        n = num_agents
-        self.num_teams = n // 2
-        k = self.num_teams
-        self.deck_size = num_ranks * num_suits
-        assert n * hand_size + CENTRE_SIZE <= self.deck_size
+        self.num_agents = 2 * num_teams
+        self.deck_size = CARDS_PER_RANK * num_ranks
+        self.stock_size = self.deck_size - HAND_SIZE * self.num_agents - CENTRE_SIZE
+        assert self.stock_size >= CENTRE_SIZE, "the stock must hold a full new centre"
 
-        # Action layout.
-        self.num_swaps = num_ranks * num_ranks
-        self.action_noop = num_ranks * num_ranks
-        self.action_kemps = num_ranks * num_ranks + 1
-        self.num_game_actions = num_ranks * num_ranks + 1 + k  # KEMPS + (k - 1) STOP KEMPS
-        self.signal_offset = self.num_game_actions
-        self.pregame_offset = self.signal_offset + comm_dim
-        self.num_actions = self.pregame_offset + pregame_vocab
+        # Actions: 16 swaps, pass, KEMPS, STOP KEMPS, then the symbols, then the pre-game tokens.
+        self.pregame_offset = SIGNAL_OFFSET + comm_dim
+        self.num_actions = 19 + comm_dim + pregame_vocab
 
-        self.obs_dim = (2 * self.deck_size + 3 + 2 * num_pregame_steps * pregame_vocab
-                        + n * signal_history * comm_dim)
-        self.horizon = num_pregame_steps + 2 * max_game_steps
+        # Observation: hand groups, centre groups, centre clock, step type, tokens, symbols.
+        self.obs_dim = (
+            MAX_GROUPS * GROUP_OBS
+            + MAX_GROUPS * GROUP_OBS
+            + sweep_after
+            + 3
+            + 2 * num_pregame_steps * pregame_vocab
+            + 4 * comm_dim
+        )
+
+        # Signal and game steps alternate; without a channel every step after the pre-game is a game step.
+        if comm_dim > 0:
+            self.horizon = num_pregame_steps + 2 * step_limit
+        else:
+            self.horizon = num_pregame_steps + step_limit
 
         self.done = True  # until reset_from_deal
 
-    # ------------------------------------------------------------------ helpers on seats and cards
+    # ------------------------------------------------------------------ seats
 
-    def partner(self, i):
-        return (i + self.num_teams) % self.num_agents
+    def partner(self, player: int) -> int:
+        return (player + self.num_teams) % self.num_agents  # [A1]
 
-    def team(self, i):
-        return i % self.num_teams
+    def team(self, player: int) -> int:
+        return player % self.num_teams  # [A1]
 
-    def rank(self, card):
-        return card // self.num_suits
+    def opponents(self, player: int) -> list[int]:
+        """The players of the other team, in seat order after `player`; none with one team [A2]."""
+        if self.num_teams == 1:
+            return []
+        return [(player + 1) % self.num_agents, (player + 3) % self.num_agents]
 
-    def has_four_of_a_kind(self, player):
-        """True iff the player's hand holds at least four cards of one rank [A3]."""
-        counts = {}
-        for card in self.hands[player]:
-            counts[self.rank(card)] = counts.get(self.rank(card), 0) + 1
-        return any(c >= 4 for c in counts.values())
+    # ------------------------------------------------------------------ step types
 
-    def lowest_card_of_rank(self, cards, rank):
-        """The lowest card id of the given rank among `cards`, or None [A4]."""
-        matches = sorted(c for c in cards if self.rank(c) == rank)
-        return matches[0] if matches else None
-
-    def step_type_at(self, t):
+    def step_type_at(self, t: int) -> int:
+        """Type of env step number t (0 = the first step of the hand)."""
         if t < self.num_pregame_steps:
             return PREGAME
-        return SIGNAL if (t - self.num_pregame_steps) % 2 == 0 else GAME
+        if self.comm_dim == 0:
+            return GAME
+        # Signal and game steps alternate, starting with a signal step.
+        if (t - self.num_pregame_steps) % 2 == 0:
+            return SIGNAL
+        return GAME
 
     @property
-    def step_type(self):
-        """Type of the next step (the step that `step` will play), from the env-step index t."""
+    def step_type(self) -> int:
+        """Type of the step about to be played (after the hand is done: of the step that would come) [A12]."""
         return self.step_type_at(self.t)
 
     # ------------------------------------------------------------------ reset
 
-    def reset_from_deal(self, deal):
-        hands = [[int(c) for c in h] for h in deal["hands"]]
-        centre = [int(c) for c in deal["centre"]]
-        stock = [int(c) for c in deal["stock"]]
-        assert len(hands) == self.num_agents and all(len(h) == self.hand_size for h in hands)
+    def reset_from_deal(self, deal: dict) -> None:
+        hands = [[int(r) for r in hand] for hand in deal["hands"]]
+        centre = [int(r) for r in deal["centre"]]
+        stock = [int(r) for r in deal["stock"]]
+        assert len(hands) == self.num_agents
+        assert all(len(hand) == HAND_SIZE for hand in hands)
         assert len(centre) == CENTRE_SIZE
-        all_cards = [c for h in hands for c in h] + centre + stock
-        assert sorted(all_cards) == list(range(self.deck_size)), "deal must use every card exactly once"
+        assert len(stock) == self.stock_size
+        all_cards = [r for hand in hands for r in hand] + centre + stock
+        assert all(0 <= r < self.num_ranks for r in all_cards)
+        for rank in range(self.num_ranks):
+            assert all_cards.count(rank) == CARDS_PER_RANK, "every rank must appear exactly four times"
 
-        self.hands = hands
-        self.centre = centre
-        self.stock = stock
-        self.discard = []  # swept centre cards, out of play for the rest of the hand
+        # Cards are counted by rank: hands[i][r], centre[r], stock[r].
+        self.hands = [[hand.count(r) for r in range(self.num_ranks)] for hand in hands]
+        self.centre = [centre.count(r) for r in range(self.num_ranks)]
+        self.stock = [stock.count(r) for r in range(self.num_ranks)]
 
-        self.t = 0           # env steps since the start of the hand
-        self.game_steps = 0  # game steps played so far
-        # tokens[i][s] = token player i sent at pre-game step s, or None (not yet taken / no token).
+        self.t = 0  # env steps played
+        self.game_steps = 0  # game steps played
+        self.centre_clock = 0  # game steps played on the current centre [A7]
+        # tokens[i][s]: the token player i sent at pre-game step s; None = not sent yet, or no token [A13].
         self.tokens = [[None] * self.num_pregame_steps for _ in range(self.num_agents)]
-        # signals[i] = player i's signal history, latest first, at most signal_history entries;
-        # an entry is a signal in [0, comm_dim) or None for "no signal" at that signal step [A6].
-        self.signals = [[] for _ in range(self.num_agents)]
+        # symbols[i]: player i's latest symbol; None = none yet [A14], or no symbol at the last signal step [A13].
+        self.symbols = [None] * self.num_agents
 
         self.done = False
-        self.absorbing = False
-        self.truncated = False
-        self.letters = None         # per-team letters once the hand ended by a declaration or Real Deal
-        self.end_reason = None      # "kemps", "stop_kemps", "real_deal", "truncated"
+        self.end_reason = None  # "kemps", "stop_kemps" or "step_limit" once done
         self.last_player_order = None
+
+    # ------------------------------------------------------------------ groups
+
+    def hand_groups(self, player: int) -> list[int]:
+        """Ranks of the player's hand groups, from the least valuable.
+
+        Fewest cards held, then fewest cards of that rank in the centre, then lowest rank index [A3].
+        """
+        hand = self.hands[player]
+        ranks = [r for r in range(self.num_ranks) if hand[r] > 0]
+        return sorted(ranks, key=lambda r: (hand[r], self.centre[r], r))
+
+    def centre_groups(self, observer: int) -> list[int]:
+        """Ranks of the centre's groups as listed for `observer`, from the most useful.
+
+        Most cards of that rank the observer holds, then most cards of that rank in the centre, then lowest
+        rank index [A3].
+        """
+        hand = self.hands[observer]
+        ranks = [r for r in range(self.num_ranks) if self.centre[r] > 0]
+        return sorted(ranks, key=lambda r: (-hand[r], -self.centre[r], r))
+
+    def has_four_of_a_kind(self, player: int) -> bool:
+        return any(count == 4 for count in self.hands[player])  # [A18]
 
     # ------------------------------------------------------------------ legal actions
 
-    def legal_actions(self):
+    def swap_ranks(self, player: int, action: int) -> tuple[int, int] | None:
+        """(rank given, rank taken) of swap action 4 * i + j for this player, or None if it is not legal."""
+        i, j = action // 4, action % 4
+        hand_groups = self.hand_groups(player)
+        centre_groups = self.centre_groups(player)  # the player's own listing of the centre [A5]
+        if i >= len(hand_groups) or j >= len(centre_groups):
+            return None  # a group does not exist
+        if hand_groups[i] == centre_groups[j]:
+            return None  # same rank
+        return hand_groups[i], centre_groups[j]
+
+    def legal_actions(self) -> np.ndarray:
         legal = np.zeros((self.num_agents, self.num_actions), dtype=bool)
         if self.done:
-            return legal
-        st = self.step_type
-        for i in range(self.num_agents):
-            if st == PREGAME:
-                legal[i, self.pregame_offset:self.pregame_offset + self.pregame_vocab] = True
-            elif st == SIGNAL:
-                legal[i, self.signal_offset:self.signal_offset + self.comm_dim] = True
+            return legal  # [A21]
+        step_type = self.step_type
+        for player in range(self.num_agents):
+            if step_type == PREGAME:
+                for m in range(self.pregame_vocab):
+                    legal[player, self.pregame_offset + m] = True
+            elif step_type == SIGNAL:
+                for s in range(self.comm_dim):
+                    legal[player, SIGNAL_OFFSET + s] = True
             else:
-                hand_ranks = {self.rank(c) for c in self.hands[i]}
-                centre_ranks = {self.rank(c) for c in self.centre}
-                for lose in range(self.num_ranks):
-                    for gain in range(self.num_ranks):
-                        if lose in hand_ranks and gain in centre_ranks:
-                            legal[i, lose * self.num_ranks + gain] = True
-                legal[i, self.action_noop:self.num_game_actions] = True  # NOOP, KEMPS, every STOP KEMPS
+                for action in range(16):
+                    legal[player, action] = self.swap_ranks(player, action) is not None
+                legal[player, ACTION_PASS] = True
+                legal[player, ACTION_KEMPS] = True  # always legal: masking it would leak the hidden hands
+                legal[player, ACTION_STOP_KEMPS] = self.num_teams == 2
         return legal
 
     # ------------------------------------------------------------------ observation
 
-    def observation(self):
-        n, P, V, H, C = (self.num_agents, self.num_pregame_steps, self.pregame_vocab,
-                         self.signal_history, self.comm_dim)
-        obs = np.zeros((n, self.obs_dim), dtype=np.float32)
-        hidden = self.t < self.num_pregame_steps  # deal hidden while the next step is a pre-game step [A5]
-        for i in range(n):
-            hand = np.zeros(self.deck_size, dtype=np.float32)
-            centre = np.zeros(self.deck_size, dtype=np.float32)
-            if not hidden:
-                for c in self.hands[i]:
-                    hand[c] = 1.0
-                for c in self.centre:
-                    centre[c] = 1.0
-
-            step_type = np.zeros(3, dtype=np.float32)
-            step_type[self.step_type] = 1.0
-
-            tokens = np.zeros((2, P, V), dtype=np.float32)
-            for row, player in enumerate([i, self.partner(i)]):
-                for s in range(P):
-                    if self.tokens[player][s] is not None:
-                        tokens[row, s, self.tokens[player][s]] = 1.0
-
-            signals = np.zeros((n, H, C), dtype=np.float32)
-            for j in range(n):
-                player = (i + j) % n
-                for col, sig in enumerate(self.signals[player]):
-                    if sig is not None:
-                        signals[j, col, sig] = 1.0
-
-            obs[i] = np.concatenate([hand, centre, step_type, tokens.ravel(), signals.ravel()])
+    def observation(self) -> np.ndarray:
+        obs = np.zeros((self.num_agents, self.obs_dim), dtype=np.float32)
+        for observer in range(self.num_agents):
+            obs[observer] = self.observation_of(observer)
         return obs
+
+    def observation_of(self, observer: int) -> np.ndarray:
+        P, V, C = self.num_pregame_steps, self.pregame_vocab, self.comm_dim
+        hand = self.hands[observer]
+        cards_shown = self.step_type != PREGAME  # the deal is hidden until the pre-game steps are over [A11]
+
+        # Hand groups: cards held (one-hot 1-4), then cards of that rank in the centre (one-hot 0-3) [A6].
+        hand_part = np.zeros((MAX_GROUPS, GROUP_OBS), dtype=np.float32)
+        if cards_shown:
+            for k, rank in enumerate(self.hand_groups(observer)):
+                hand_part[k, hand[rank] - 1] = 1.0
+                hand_part[k, 4 + self.centre[rank]] = 1.0
+
+        # Centre groups: cards in the centre (one-hot 1-4), then cards of that rank held (one-hot 0-3) [A6].
+        centre_part = np.zeros((MAX_GROUPS, GROUP_OBS), dtype=np.float32)
+        if cards_shown:
+            for k, rank in enumerate(self.centre_groups(observer)):
+                centre_part[k, self.centre[rank] - 1] = 1.0
+                centre_part[k, 4 + hand[rank]] = 1.0
+
+        # Centre clock: game steps already played on this centre [A7].
+        clock_part = np.zeros(self.sweep_after, dtype=np.float32)
+        if cards_shown:
+            clock_part[self.centre_clock] = 1.0
+
+        # Step type: pre-game, signal or game step next [A8].
+        type_part = np.zeros(3, dtype=np.float32)
+        type_part[self.step_type] = 1.0
+
+        # Pre-game tokens: the observer's, then its partner's; never an opponent's [A9].
+        token_part = np.zeros((2, P, V), dtype=np.float32)
+        for row, player in enumerate([observer, self.partner(observer)]):
+            for s in range(P):
+                if self.tokens[player][s] is not None:
+                    token_part[row, s, self.tokens[player][s]] = 1.0
+
+        # Symbols: observer, partner, then the two opponents in seat order after the observer [A10].
+        symbol_part = np.zeros((4, C), dtype=np.float32)
+        players = [observer, self.partner(observer)] + self.opponents(observer)  # two rows stay zero with one team
+        for row, player in enumerate(players):
+            if self.symbols[player] is not None:
+                symbol_part[row, self.symbols[player]] = 1.0
+
+        return np.concatenate(
+            [
+                hand_part.ravel(),
+                centre_part.ravel(),
+                clock_part,
+                type_part,
+                token_part.ravel(),
+                symbol_part.ravel(),
+            ]
+        )
 
     # ------------------------------------------------------------------ step
 
-    def step(self, actions, chooser):
-        assert not self.done, "hand is over; call reset_from_deal"
+    def step(self, actions: list[int], chooser: Chooser) -> np.ndarray:
+        assert not self.done, "the hand is over; call reset_from_deal"  # [A21]
         actions = [int(a) for a in actions]
         assert len(actions) == self.num_agents
-        n = self.num_agents
 
-        order = list(chooser("player_order", list(range(n))))
-        assert sorted(order) == list(range(n)), "player_order must be a permutation"
+        # The player order is drawn at every step, of every type, before anything else.
+        order = [int(p) for p in chooser("player_order", list(range(self.num_agents)))]
+        assert sorted(order) == list(range(self.num_agents)), "player_order must be a permutation"
         self.last_player_order = order
 
-        rewards = np.zeros(n, dtype=np.float32)
-        st = self.step_type
-
-        if st == PREGAME:
-            s = self.t
-            for i in range(n):
-                a = actions[i] - self.pregame_offset
-                self.tokens[i][s] = a if 0 <= a < self.pregame_vocab else None
-
-        elif st == SIGNAL:
-            for i in range(n):
-                a = actions[i] - self.signal_offset
-                sig = a if 0 <= a < self.comm_dim else None
-                self.signals[i] = ([sig] + self.signals[i])[:self.signal_history]
-
+        rewards = np.zeros(self.num_agents, dtype=np.float32)
+        step_type = self.step_type
+        if step_type == PREGAME:
+            self.pregame_step(actions)
+        elif step_type == SIGNAL:
+            self.signal_step(actions)
         else:
-            # Anything outside [0, num_game_actions) is NOOP.
-            game_actions = [a if 0 <= a < self.num_game_actions else self.action_noop for a in actions]
-            self.game_steps += 1
-            declarers = [i for i in order if game_actions[i] >= self.action_kemps]
-            if declarers:
-                letters = self.resolve_declaration(declarers[0], game_actions[declarers[0]])
-                rewards = self.end_hand(letters)
-            elif all(a == self.action_noop for a in game_actions):
-                if len(self.stock) < CENTRE_SIZE:
-                    self.end_reason = "real_deal"
-                    rewards = self.end_hand([0] * self.num_teams)
-                else:
-                    self.discard += self.centre
-                    self.centre = self.stock[:CENTRE_SIZE]
-                    self.stock = self.stock[CENTRE_SIZE:]
-            else:
-                for i in order:
-                    a = game_actions[i]
-                    if a < self.num_swaps:
-                        self.apply_swap(i, a // self.num_ranks, a % self.num_ranks)
-
-        self.t += 1
-        if not self.done and self.t >= self.horizon:
-            self.done = True
-            self.truncated = True
-            self.absorbing = False
-            self.end_reason = "truncated"
-            rewards = np.zeros(n, dtype=np.float32)
+            rewards = self.game_step(actions, order, chooser)
+        self.t += 1  # also on the last step of the hand [A12]
         return rewards
 
-    def apply_swap(self, player, lose_rank, gain_rank):
-        """One player's swap, given the hand and centre as they are when its turn comes [A4]."""
-        lose_card = self.lowest_card_of_rank(self.hands[player], lose_rank)
-        gain_card = self.lowest_card_of_rank(self.centre, gain_rank)
-        if lose_card is None or gain_card is None:
-            return  # no longer possible: does nothing
-        self.hands[player].remove(lose_card)
-        self.centre.remove(gain_card)
-        self.hands[player].append(gain_card)
-        self.centre.append(lose_card)
-
-    def resolve_declaration(self, caller, action):
-        """Letters per team for the counting declaration, judged on the hands at the start of the step."""
-        letters = [0] * self.num_teams
-        if action == self.action_kemps:
-            self.end_reason = "kemps"
-            if self.has_four_of_a_kind(self.partner(caller)):
-                for t in range(self.num_teams):
-                    if t != self.team(caller):
-                        letters[t] = 1
+    def pregame_step(self, actions: list[int]) -> None:
+        """Each player sends one token, seen by itself and its partner only."""
+        for player in range(self.num_agents):
+            token = actions[player] - self.pregame_offset
+            if 0 <= token < self.pregame_vocab:
+                self.tokens[player][self.t] = token
             else:
-                letters[self.team(caller)] = 1
-        else:
-            self.end_reason = "stop_kemps"
-            d = action - self.action_kemps  # 1..k-1
-            accused = [(caller + d) % self.num_agents, (caller + d + self.num_teams) % self.num_agents]
-            if any(self.has_four_of_a_kind(p) for p in accused):
-                letters[self.team(accused[0])] = 1
-            else:
-                letters[self.team(caller)] = 1
-        return letters
+                self.tokens[player][self.t] = None  # no token [A13]
 
-    def end_hand(self, letters):
-        """True end of the hand (absorbing); returns each player's team reward."""
-        self.done = True
-        self.absorbing = True
-        self.truncated = False
-        self.letters = list(letters)
-        k = self.num_teams
-        mean = sum(letters) / k
-        team_reward = [k / (k - 1) * (mean - letters[t]) for t in range(k)]
-        return np.array([team_reward[self.team(i)] for i in range(self.num_agents)], dtype=np.float32)
+    def signal_step(self, actions: list[int]) -> None:
+        """Each player emits one public symbol, which replaces its previous one."""
+        for player in range(self.num_agents):
+            symbol = actions[player] - SIGNAL_OFFSET
+            if 0 <= symbol < self.comm_dim:
+                self.symbols[player] = symbol
+            else:
+                self.symbols[player] = None  # no symbol: the old one does not stay [A13]
+
+    def game_step(self, actions: list[int], order: list[int], chooser: Chooser) -> np.ndarray:
+        rewards = np.zeros(self.num_agents, dtype=np.float32)
+
+        # Read every action against the cards as they are at the start of the step [A4] [A15].
+        kemps = [False] * self.num_agents
+        stop_kemps = [False] * self.num_agents
+        swaps = [None] * self.num_agents  # (rank given, rank taken)
+        passes = [False] * self.num_agents
+        for player in range(self.num_agents):
+            action = actions[player]
+            if action == ACTION_KEMPS:
+                kemps[player] = True
+            elif action == ACTION_STOP_KEMPS and self.num_teams == 2:
+                stop_kemps[player] = True
+            elif 0 <= action < 16 and self.swap_ranks(player, action) is not None:
+                swaps[player] = self.swap_ranks(player, action)
+            else:
+                passes[player] = True  # pass, or anything that is not a legal game action [A13]
+
+        self.game_steps += 1
+
+        # Declarations: the first one in the player order counts, whatever its type [A18].
+        declarers = [player for player in order if kemps[player] or stop_kemps[player]]
+        if declarers:
+            caller = declarers[0]
+            if kemps[caller]:
+                judged = self.partner(caller) if self.call_about == "partner" else caller
+                right = self.has_four_of_a_kind(judged)
+                self.end_reason = "kemps"
+            else:
+                right = any(self.has_four_of_a_kind(opponent) for opponent in self.opponents(caller))
+                self.end_reason = "stop_kemps"
+            for player in range(self.num_agents):
+                same_team = self.team(player) == self.team(caller)
+                rewards[player] = 1.0 if same_team == right else -1.0
+            # The hand ends on the start-of-step cards: no swap, no clock tick, no sweep [A19].
+            self.done = True
+            return rewards
+
+        # Swaps, one player at a time in the player order [A16].
+        for player in order:
+            if swaps[player] is None:
+                continue
+            give, take = swaps[player]
+            if self.centre[take] == 0:
+                continue  # players before this one took every card of that rank: the swap does nothing
+            self.hands[player][give] -= 1
+            self.centre[give] += 1
+            self.centre[take] -= 1
+            self.hands[player][take] += 1
+
+        # Sweep: when every player passes, and in any case after sweep_after game steps on the same centre [A17].
+        self.centre_clock += 1
+        if all(passes) or self.centre_clock == self.sweep_after:
+            self.sweep(chooser)
+
+        # End: step_limit game steps without a declaration, no score [A20].
+        if self.game_steps == self.step_limit:
+            self.done = True
+            self.end_reason = "step_limit"
+        return rewards
+
+    def sweep(self, chooser: Chooser) -> None:
+        """Four cards drawn from the stock become the centre; the swept cards take their places in the stock."""
+        options = [rank for rank in range(self.num_ranks) for _ in range(self.stock[rank])]  # sorted
+        drawn = [int(r) for r in chooser("sweep_draw", options)]
+        assert len(drawn) == CENTRE_SIZE
+        assert all(0 <= r < self.num_ranks for r in drawn)
+        for rank in range(self.num_ranks):
+            assert drawn.count(rank) <= self.stock[rank], "sweep_draw must be a sub-multiset of the stock"
+        swept = self.centre
+        # The draw is made from the stock before the swept cards join it [A17].
+        self.stock = [self.stock[r] - drawn.count(r) + swept[r] for r in range(self.num_ranks)]
+        self.centre = [drawn.count(r) for r in range(self.num_ranks)]
+        self.centre_clock = 0

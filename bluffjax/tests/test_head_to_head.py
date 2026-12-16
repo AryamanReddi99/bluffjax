@@ -48,7 +48,7 @@ ENV_KWARGS = {
     "seven_card_stud": {},
     "goofspiel": {"num_cards": 4},
     "bluff": {"horizon": 300},
-    "kemps": {"max_game_steps": 40},
+    "kemps": {},
     "werewolf": {},
 }
 HIDDEN = 16
@@ -96,8 +96,12 @@ def play(game, policies, a, b, deals=8, seed=0, deals_per_unit=4, units_per_chun
 def test_identical_deterministic_policies_cancel_in_every_deal(game):
     env = _env(game)
     # Bluff's Heuristic is deterministic and finishes games (greedy play
-    # would mostly reach the horizon)
-    policy = P.heuristic("bluff", env) if game == "bluff" else greedy_policy(env, 1)
+    # would mostly reach the horizon); network 5 calls in most Kemps hands
+    # (network 1 in none)
+    if game == "bluff":
+        policy = P.heuristic("bluff", env)
+    else:
+        policy = greedy_policy(env, 5 if game == "kemps" else 1)
     ret, length = play(game, [policy], [0], [0], deals=8)
     np.testing.assert_allclose(ret.mean(-1), 0.0, atol=1e-5)
     # games with an outcome (in Goofspiel both copies bid alike: every round a tie)

@@ -1,690 +1,782 @@
-"""Kemps: the three step types (pre-game, signal, game) and their action
-ranges and masks, partner-only pre-game messages, the public signal history,
-truncation at the horizon, seat-neutral observation, teams of two,
-seat-neutral declarations, card conservation and zero-sum team rewards."""
-
-import itertools
+"""Kemps (bluffjax/environments/kemps): its rules, the rank-free observation
+and actions, its scripted players (bluffjax/agents/kemps_heuristic.py) and
+its metrics (bluffjax/metrics/kemps.py)."""
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from bluffjax.environments.kemps.kemps import GAME, PREGAME, SIGNAL, Kemps
+from bluffjax.agents.kemps_heuristic import SYMBOL_FOUR, make_kemps_heuristic
+from bluffjax.environments.kemps import Kemps, KempsState
+from bluffjax.environments.kemps.kemps import GAME, PREGAME, SIGNAL
+from bluffjax.examples.kemps.kemps_common import by_team, keyless, play_metrics, scripted
+from bluffjax.metrics import make_metrics
+from bluffjax.metrics.kemps import Metrics, entropy_bits, mutual_information_bits
+from bluffjax.registration import make
 
-R = 13  # ranks
-S = 4  # suits
-D = R * S
-KEY = jax.random.PRNGKey(0)
-NOOP = R * R
-KEMPS = R * R + 1
-
-
-def STOP(d):
-    """STOP KEMPS against the team of the player d seats after the caller."""
-    return R * R + 1 + d
-
-
-def act(game_actions):
-    return jnp.array(game_actions, dtype=jnp.int32)
-
-
-def first_game_step(env):
-    return env.num_pregame_steps + 1
-
-
-def deal(env, fours=None):
-    """Hands with no two cards of a rank, except that each seat in `fours`
-    ({seat: rank}) holds four of a kind. Returns hands, centre, stock."""
-    fours = fours or {}
-    pool = [r * S + s for s in range(S) for r in range(R) if r not in fours.values()]
-    hands = []
-    for seat in range(env.num_agents):
-        if seat in fours:
-            hands.append([fours[seat] * S + s for s in range(S)])
-        else:
-            hands.append(pool[:4])
-            pool = pool[4:]
-    return hands, pool[:4], pool[4:]
+SOLO = Kemps(num_teams=1, call_about="self")  # one pair, each calls its own hand
+PAIR = Kemps(num_teams=1)  # one pair, each calls its partner's hand
+FULL = Kemps()  # two pairs
+COLLECT = Kemps(num_teams=1, comm_dim=0, call_about="self")  # no signal steps
+SILENT_FULL = Kemps(comm_dim=0)
+ENVS = [
+    SOLO,
+    PAIR,
+    FULL,
+    COLLECT,
+    SILENT_FULL,
+    Kemps(num_ranks=13, num_pregame_steps=2, pregame_vocab=8, comm_dim=2, sweep_after=2),
+    Kemps(num_teams=1, num_ranks=6, num_pregame_steps=0, step_limit=7),
+]
+PASS, KEMPS, STOP = FULL.action_pass, FULL.action_kemps, FULL.action_stop  # the same in every env
+SYMBOL, TOKEN = FULL.signal_offset, FULL.pregame_offset  # of the envs with four symbols
 
 
-def make_state(env, hands, center, stock, deck_idx=0, timestep=None):
-    """A state with the given cards, at the first game step by default."""
-    state, _ = env.reset(jax.random.PRNGKey(0))
-    hands = jnp.array(hands, dtype=jnp.int32)
-    center = jnp.array(center, dtype=jnp.int32)
-    count = lambda cards: jnp.bincount(cards // S, length=R)
-    return state.replace(
-        agent_hands=hands,
-        agent_hand_counts=jax.vmap(count)(hands),
-        center_cards=center,
-        center_counts=count(center),
-        deck=jnp.array(stock, dtype=jnp.int32),
-        deck_idx=jnp.int32(deck_idx),
-        timestep=first_game_step(env) if timestep is None else timestep,
-    )
+def make_state(
+    env: Kemps,
+    hands: list[list[int]],
+    center: list[int],
+    stock: list[int] | None = None,
+    center_age: int = 0,
+    signals: tuple[int, ...] | None = None,
+    tokens: list[list[int]] | None = None,
+    step: int = GAME,
+) -> KempsState:
+    """A state from the ranks of the cards; by default at the first game step,
+    with the rest of the deck as the stock, in rank order."""
 
+    def counts(ranks: list[int]) -> jnp.ndarray:
+        return jnp.bincount(jnp.asarray(ranks, dtype=jnp.int32), length=env.num_ranks)
 
-def obs_parts(env, obs):
-    """Split observations (..., obs_dim) into their blocks."""
-    n, P, V, L, C = (env.num_agents, env.num_pregame_steps, env.pregame_vocab,
-                     env.signal_history, env.comm_dim)
-    i = 0
-    out = {}
-    for name, size, shape in [
-        ("hand", D, (D,)), ("center", D, (D,)), ("step_type", 3, (3,)),
-        ("pregame", 2 * P * V, (2, P, V)), ("signals", n * L * C, (n, L, C)),
-    ]:
-        out[name] = np.asarray(obs[..., i:i + size]).reshape(obs.shape[:-1] + shape)
-        i += size
-    assert i == env.obs_dim
-    return out
-
-
-def rotate(state, k):
-    """Move every player k seats on."""
-    roll = lambda x: jnp.roll(x, k, axis=0)
-    return state.replace(
-        agent_hands=roll(state.agent_hands),
-        agent_hand_counts=roll(state.agent_hand_counts),
-        pregame_tokens=roll(state.pregame_tokens),
-        signals=roll(state.signals),
-        absorbing=roll(state.absorbing),
-    )
-
-
-def sample_actions(env, key, state, p_declare, p_noop):
-    """Pre-game and signal steps: a uniform token. Game steps: each player
-    declares with p_declare (uniform over KEMPS and the STOPs), else plays
-    NOOP with p_noop, else a uniform legal swap."""
     n = env.num_agents
-    k_swap, k_decl, k_u, k_tok = jax.random.split(key, 4)
-    avail = env.get_avail_actions(state)
-    swap = jax.random.categorical(k_swap, jnp.where(avail[:, :NOOP], 0.0, -jnp.inf))
-    declare = KEMPS + jax.random.randint(k_decl, (n,), 0, n // 2)
-    u = jax.random.uniform(k_u, (n,))
-    game = jnp.where(u < p_declare, declare, jnp.where(u < p_declare + p_noop, NOOP, swap))
-    token = jax.random.categorical(
-        k_tok, jnp.where(avail[:, env.signal_offset:], 0.0, -jnp.inf)
-    ) + env.signal_offset
-    return jnp.where(env.step_type(state.timestep) == GAME, game, token)
+    hand_counts = jnp.stack([counts(hand) for hand in hands])
+    if stock is None:
+        left = 4 - np.asarray(hand_counts.sum(axis=0) + counts(center))
+        stock = np.repeat(np.arange(env.num_ranks), left).tolist()
+    if tokens is None:
+        tokens = [[0] * env.num_pregame_steps] * n
+    timestep = {
+        PREGAME: 0,
+        SIGNAL: env.num_pregame_steps,
+        GAME: env.num_pregame_steps + env.steps_per_game_step - 1,
+    }[step]
+    return KempsState(
+        hand_counts=hand_counts,
+        center_counts=counts(center),
+        stock=jnp.asarray(stock, dtype=jnp.int32),
+        center_age=jnp.int32(center_age),
+        pregame_tokens=jnp.asarray(tokens, dtype=jnp.int32).reshape(n, env.num_pregame_steps),
+        signals=jnp.asarray((-1,) * n if signals is None else signals, dtype=jnp.int32),
+        absorbing=jnp.zeros(n, dtype=bool),
+        done=False,
+        timestep=timestep,
+    )
 
 
-def rollout(env, seed, num_envs, num_steps, p_declare, p_noop):
-    """Auto-resetting rollouts; returns the states before each step, actions and outputs."""
-    keys = jax.random.split(jax.random.PRNGKey(seed), num_envs)
-    state, _ = jax.vmap(env.reset)(keys)
-
-    def one(state, key):
-        k_act, k_step = jax.random.split(key)
-        action = jax.vmap(lambda k, s: sample_actions(env, k, s, p_declare, p_noop))(
-            jax.random.split(k_act, num_envs), state
-        )
-        out = jax.vmap(env.step)(jax.random.split(k_step, num_envs), state, action)
-        return out[0], (state, action, out[2], out[3], out[4])
-
-    _, (states, actions, rewards, absorbing, dones) = jax.jit(
-        lambda s: jax.lax.scan(one, s, jax.random.split(jax.random.PRNGKey(seed + 1), num_steps))
-    )(state)
-    return states, actions, rewards, absorbing, dones
+def step(env: Kemps, state: KempsState, action: list[int], order: tuple | None = None) -> tuple:
+    order = tuple(range(env.num_agents)) if order is None else order
+    return env._step_in_order(state, jnp.asarray(action), jnp.asarray(order), jax.random.PRNGKey(0))
 
 
-# =============================================================================
-# Sizes, step types, masks
-# =============================================================================
+def random_play(env: Kemps, num_envs: int, num_steps: int, seed: int, call_prob: float):
+    """(state, obs, avail, action, reward, done, absorbing) at every step of
+    auto-resetting play: uniformly random legal actions, a declaration with
+    probability `call_prob` at a game step."""
+    calls = jnp.zeros(env.num_actions, dtype=bool).at[jnp.array([KEMPS, STOP])].set(True)
+
+    @jax.jit
+    def run(key):
+        k_reset, k_play = jax.random.split(key)
+        state, obs = jax.vmap(env.reset)(jax.random.split(k_reset, num_envs))
+
+        def one(c, k):
+            state, obs = c
+            k_act, k_which, k_call, k_step = jax.random.split(k, 4)
+            avail = jax.vmap(env.get_avail_actions)(state)
+            action = jax.random.categorical(k_act, jnp.where(avail & ~calls, 0.0, -jnp.inf))
+            which = jax.random.categorical(k_which, jnp.where(avail & calls, 0.0, -jnp.inf))
+            call = jax.random.bernoulli(k_call, call_prob, action.shape)
+            action = jnp.where(call & (avail & calls).any(axis=-1), which, action)
+            nxt, nobs, reward, absorbing, done, _ = jax.vmap(env.step)(
+                jax.random.split(k_step, num_envs), state, action
+            )
+            return (nxt, nobs), (state, obs, avail, action, reward, done, absorbing)
+
+        return jax.lax.scan(one, (state, obs), jax.random.split(k_play, num_steps))[1]
+
+    return jax.tree_util.tree_map(np.asarray, run(jax.random.PRNGKey(seed)))
 
 
-@pytest.mark.parametrize("n", [4, 6, 8])
-def test_sizes_and_action_ranges(n):
-    env = Kemps(num_agents=n)
-    k = n // 2
-    assert env.num_game_actions == R * R + 1 + k
-    assert env.signal_offset == env.num_game_actions
-    assert env.pregame_offset == env.signal_offset + 2
-    assert env.num_actions == env.pregame_offset + 8
-    assert env.obs_dim == 2 * D + 3 + 2 * 2 * 8 + n * 4 * 2
-    assert env.horizon == 2 + 2 * 200
-    state, obs = env.reset(jax.random.PRNGKey(0))
-    assert obs.shape == (n, env.obs_dim)
-    assert env.get_avail_actions(state).shape == (n, env.num_actions)
-    env = Kemps(num_agents=n, num_pregame_steps=3, pregame_vocab=5, comm_dim=3,
-                signal_history=2, max_game_steps=7)
-    assert env.num_actions == R * R + 1 + k + 3 + 5
-    assert env.obs_dim == 2 * D + 3 + 2 * 3 * 5 + n * 2 * 3
-    assert env.horizon == 3 + 14
+# ----------------------------------------------------------------------------
+# Sizes and the deal
+# ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("P", [0, 1, 2, 3])
-def test_step_types_and_masks(P):
-    """P pre-game steps, then signal and game steps alternate; each step's mask
-    is exactly its own range, and the observation says the step type."""
-    env = Kemps(num_agents=4, num_pregame_steps=P, max_game_steps=5)
-    state, obs = env.reset(jax.random.PRNGKey(1))
-    step = jax.jit(env.step_env)
-    want = [PREGAME] * P + [SIGNAL, GAME] * 5
-    ranges = {
-        PREGAME: (env.pregame_offset, env.num_actions),
-        SIGNAL: (env.signal_offset, env.pregame_offset),
-        GAME: (0, env.num_game_actions),
-    }
-    for t, kind in enumerate(want):
-        assert int(env.step_type(state.timestep)) == kind
-        np.testing.assert_array_equal(obs_parts(env, obs)["step_type"], np.eye(3)[[kind] * 4])
-        avail = np.asarray(env.get_avail_actions(state))
-        lo, hi = ranges[kind]
-        assert not avail[:, :lo].any() and not avail[:, hi:].any()
-        if kind == GAME:
-            assert avail[:, NOOP:hi].all()  # NOOP and every declaration
-            assert avail[:, :NOOP].any(axis=1).all()
-        else:
-            assert avail[:, lo:hi].all()
-        action = act([lo] * 4) if kind != GAME else act([NOOP] * 4)
-        state, obs, rew, absorbing, done, _ = step(jax.random.PRNGKey(t), state, action)
-        np.testing.assert_array_equal(rew, 0.0)
-        assert bool(done) == (t == len(want) - 1)
-    assert int(state.timestep) == env.horizon
+def test_sizes():
+    assert (FULL.num_agents, FULL.num_actions, FULL.obs_dim, FULL.horizon) == (4, 27, 94, 21)
+    # the same network plays every rung: one team changes neither size
+    for env in (SOLO, PAIR):
+        assert (env.num_agents, env.num_actions, env.obs_dim, env.horizon) == (2, 27, 94, 21)
+    # without a signal channel there are no signal steps and no symbols
+    assert (COLLECT.num_actions, COLLECT.obs_dim, COLLECT.horizon) == (23, 78, 11)
+    with pytest.raises(ValueError):
+        Kemps(num_teams=3)
+    with pytest.raises(ValueError):
+        Kemps(num_ranks=5)  # two teams: a stock of 0 cards
+    with pytest.raises(ValueError):
+        Kemps(num_teams=1, num_ranks=3)
+    with pytest.raises(ValueError):
+        Kemps(call_about="team")
+    with pytest.raises(ValueError):
+        Kemps(sweep_after=0)
+    with pytest.raises(ValueError):
+        Kemps(step_limit=0)
 
 
-def test_swap_mask():
-    """A swap (lose, gain) is legal iff the hand has the lose rank and the
-    centre the gain rank."""
-    env = Kemps(num_agents=4)
-    state = make_state(env, *deal(env))
-    avail = np.asarray(env.get_avail_actions(state))[:, :NOOP].reshape(4, R, R)
-    hand = np.asarray(state.agent_hand_counts) > 0
-    center = np.asarray(state.center_counts) > 0
-    np.testing.assert_array_equal(avail, hand[:, :, None] & center[None, None, :])
+def test_partners_sit_opposite():
+    np.testing.assert_array_equal(FULL.partner, [2, 3, 0, 1])
+    np.testing.assert_array_equal(FULL.team, [0, 1, 0, 1])
+    np.testing.assert_array_equal(FULL.seen_seats, [[0, 2, 1, 3], [1, 3, 2, 0], [2, 0, 3, 1], [3, 1, 0, 2]])
+    np.testing.assert_array_equal(PAIR.partner, [1, 0])
+    np.testing.assert_array_equal(PAIR.team, [0, 0])
 
 
-# =============================================================================
-# Pre-game messages
-# =============================================================================
+@pytest.mark.parametrize("env", ENVS)
+def test_deal(env):
+    states, obs = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(0), 200))
+    assert obs.shape == (200, env.num_agents, env.obs_dim)
+    assert (states.hand_counts.sum(axis=-1) == 4).all()
+    assert (states.center_counts.sum(axis=-1) == 4).all()
+    stock = jax.vmap(env._rank_counts)(states.stock)
+    assert (states.hand_counts.sum(axis=1) + states.center_counts + stock == 4).all()
+    assert states.stock.shape == (200, 4 * env.num_ranks - 4 * env.num_agents - 4)
+    assert len(np.unique(np.asarray(states.hand_counts), axis=0)) > 150  # shuffled
 
 
-def play_pregame(env, tokens, key=0):
-    """Reset and play the pre-game steps with tokens[t][seat]."""
-    state, obs = env.reset(jax.random.PRNGKey(key))
-    for t in range(env.num_pregame_steps):
-        assert not obs_parts(env, obs)["hand"].any() and not obs_parts(env, obs)["center"].any()
-        action = act(tokens[t]) + env.pregame_offset
-        state, obs, rew, _, done, _ = env.step_env(jax.random.PRNGKey(t), state, action)
-        np.testing.assert_array_equal(rew, 0.0)
-        assert not bool(done)
-    return state, obs
+# ----------------------------------------------------------------------------
+# Groups, observation and legal actions
+# ----------------------------------------------------------------------------
+
+# Player 0 holds a pair of 0s; player 1 two pairs.
+EXAMPLE = dict(hands=[[0, 0, 1, 2], [3, 3, 4, 4]], center=[0, 1, 3, 5])
+ONE, TWO = [1, 0, 0, 0], [0, 1, 0, 0]  # copies of a group
+OTHER_0, OTHER_1, OTHER_2 = [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]  # copies on the other side
+# Two teams: seat 0 holds four of a kind.
+TABLE = dict(hands=[[0, 0, 0, 0], [1, 1, 2, 3], [2, 2, 3, 4], [4, 4, 5, 5]], center=[1, 3, 6, 7])
 
 
-@pytest.mark.parametrize("n", [4, 6])
-def test_pregame_messages_only_reach_the_partner(n):
-    """The deal is hidden during the pre-game; afterwards row 0 of the
-    pre-game block is the observer's own tokens and row 1 its partner's, and
-    an opponent's tokens never change the observer's observation."""
-    env = Kemps(num_agents=n)
-    k = n // 2
+def test_groups_are_ordered_by_value():
+    hand, center = PAIR._groups(make_state(PAIR, **EXAMPLE))
+    # hand: fewest held, then fewest in the centre
+    np.testing.assert_array_equal(hand, [[2, 1, 0, -1], [4, 3, -1, -1]])
+    # centre: most held, then most in the centre, then lowest rank
+    np.testing.assert_array_equal(center, [[0, 1, 3, 5], [3, 0, 1, 5]])
+
+
+def test_observation_of_an_example():
+    state = make_state(PAIR, **EXAMPLE, center_age=1, signals=(2, 1), tokens=[[3], [0]])
+    obs = np.asarray(PAIR.obs_from_state(state))
+    assert set(np.unique(obs)) <= {0.0, 1.0}
+    expected_0 = (
+        # hand groups: copies held, copies in the centre
+        ONE + OTHER_0  # the 2
+        + ONE + OTHER_1  # the 1, also in the centre
+        + TWO + OTHER_1  # the pair of 0s
+        + [0] * 8
+        # centre groups: copies in the centre, copies held
+        + ONE + OTHER_2  # the 0 it holds a pair of
+        + ONE + OTHER_1
+        + ONE + OTHER_0
+        + ONE + OTHER_0
+        + [0, 1, 0]  # one game step played on this centre
+        + [0, 0, 1]  # a game step is next
+        + [0, 0, 0, 1]  # own pre-game token
+        + [1, 0, 0, 0]  # the partner's
+        + [0, 0, 1, 0]  # own latest symbol
+        + [0, 1, 0, 0]  # the partner's
+        + [0] * 8  # no opponents
+    )
+    np.testing.assert_array_equal(obs[0], expected_0)
+    # the partner sees the same clock and step type, and tokens and symbols swapped
+    np.testing.assert_array_equal(obs[1, 64:70], obs[0, 64:70])
+    np.testing.assert_array_equal(obs[1, 70:78], [1, 0, 0, 0, 0, 0, 0, 1])
+    np.testing.assert_array_equal(obs[1, 78:], [0, 1, 0, 0, 0, 0, 1, 0] + [0] * 8)
+    # its hand: two groups of two; the pair of 4s (none in the centre) first
+    np.testing.assert_array_equal(obs[1, :16], TWO + OTHER_0 + TWO + OTHER_1)
+    assert not obs[1, 16:32].any()
+
+
+def test_everybody_sees_the_symbols_and_only_the_pair_its_tokens():
+    state = make_state(FULL, **TABLE, signals=(0, 1, 2, 3), tokens=[[0], [1], [2], [3]])
+    obs = np.asarray(FULL.obs_from_state(state))
+    eye = np.eye(4)
+    for seat, seen in enumerate([[0, 2, 1, 3], [1, 3, 2, 0], [2, 0, 3, 1], [3, 1, 0, 2]]):
+        # own, partner's, then the opponents' in seat order after the observer
+        np.testing.assert_array_equal(obs[seat, 78:].reshape(4, 4), eye[seen])
+        np.testing.assert_array_equal(obs[seat, 70:78].reshape(2, 4), eye[seen[:2]])
+    # an opponent's token changes nothing a player sees
+    other = state.replace(pregame_tokens=state.pregame_tokens.at[1, 0].set(0))
+    changed = (np.asarray(FULL.obs_from_state(other)) != obs).any(axis=1)
+    np.testing.assert_array_equal(changed, [False, True, False, True])
+
+
+def test_the_deal_is_hidden_until_the_pregame_steps_are_over():
+    state = make_state(FULL, **TABLE, tokens=[[-1]] * 4, step=PREGAME)
+    obs = np.asarray(FULL.obs_from_state(state))
+    assert not obs[:, :67].any() and not obs[:, 70:].any()
+    np.testing.assert_array_equal(obs[:, 67:70], [[1, 0, 0]] * 4)
+    assert FULL.step_type(state.timestep) == PREGAME
+
+
+def test_legal_actions_of_an_example():
+    state = make_state(PAIR, **EXAMPLE)
+    avail = np.asarray(PAIR.get_avail_actions(state))
+    # player 0: hand groups (2, 1, 0), centre groups (0, 1, 3, 5); it can't
+    # swap a card for one of the same rank, and has no fourth hand group.
+    # With one team there is nobody to call STOP KEMPS on.
+    legal_0 = [0, 1, 2, 3, 4, 6, 7, 9, 10, 11, PASS, KEMPS]
+    np.testing.assert_array_equal(np.flatnonzero(avail[0]), legal_0)
+    # player 1: hand groups (4, 3), centre groups (3, 0, 1, 5)
+    np.testing.assert_array_equal(np.flatnonzero(avail[1]), [0, 1, 2, 3, 5, 6, 7, PASS, KEMPS])
+    for kind, legal in ((SIGNAL, [19, 20, 21, 22]), (PREGAME, [23, 24, 25, 26])):
+        other_step = make_state(PAIR, **EXAMPLE, step=kind)
+        avail = np.asarray(PAIR.get_avail_actions(other_step))
+        np.testing.assert_array_equal(np.flatnonzero(avail[0]), legal)
+        np.testing.assert_array_equal(avail[0], avail[1])
+        assert not PAIR.get_avail_actions(other_step.replace(done=True)).any()
+    # two teams: anybody may call STOP KEMPS at a game step
+    assert FULL.get_avail_actions(make_state(FULL, **TABLE))[:, [PASS, KEMPS, STOP]].all()
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_observation_and_legal_actions_ignore_the_ranks(env):
+    """Renaming the ranks changes neither any observation nor any mask."""
+    states, obs, avail, *_ = random_play(env, 64, 3 * env.horizon, 0, 0.02)
     rng = np.random.default_rng(0)
-    tokens = rng.integers(0, 8, (2, n))
-    state, obs = play_pregame(env, tokens)
-    np.testing.assert_array_equal(np.asarray(state.pregame_tokens), tokens.T)
-    parts = obs_parts(env, obs)
-    assert parts["hand"].any(axis=1).all() and parts["center"].any(axis=1).all()
-    for seat in range(n):
-        partner = (seat + k) % n
-        np.testing.assert_array_equal(parts["pregame"][seat, 0], np.eye(8)[tokens[:, seat]])
-        np.testing.assert_array_equal(parts["pregame"][seat, 1], np.eye(8)[tokens[:, partner]])
-    for changed in range(n):
-        other = tokens.copy()
-        other[:, changed] = (other[:, changed] + 1) % 8
-        _, obs2 = play_pregame(env, other)
-        differs = np.abs(np.asarray(obs2) - np.asarray(obs)).sum(axis=1) > 0
-        team = changed % k
-        np.testing.assert_array_equal(differs, np.arange(n) % k == team)
+    for _ in range(5):
+        new_rank = rng.permutation(env.num_ranks)
+        old_rank = np.argsort(new_rank)
+        renamed = states.replace(
+            hand_counts=states.hand_counts[..., old_rank],
+            center_counts=states.center_counts[..., old_rank],
+            stock=new_rank[states.stock],
+        )
+        np.testing.assert_array_equal(jax.vmap(jax.vmap(env.obs_from_state))(renamed), obs)
+        np.testing.assert_array_equal(jax.vmap(jax.vmap(env.get_avail_actions))(renamed), avail)
 
 
-def test_pregame_tokens_are_kept_for_the_whole_hand_and_partial_before():
-    env = Kemps(num_agents=4, num_pregame_steps=3, max_game_steps=6)
-    state, obs = env.reset(jax.random.PRNGKey(2))
-    np.testing.assert_array_equal(obs_parts(env, obs)["pregame"], 0.0)
-    state, obs, *_ = env.step_env(KEY, state, act([3, 1, 4, 1]) + env.pregame_offset)
-    pre = obs_parts(env, obs)["pregame"]
-    np.testing.assert_array_equal(pre[:, 0, 0], np.eye(8)[[3, 1, 4, 1]])
-    np.testing.assert_array_equal(pre[:, 1, 0], np.eye(8)[[4, 1, 3, 1]])
-    np.testing.assert_array_equal(pre[:, :, 1:], 0.0)  # steps not taken yet
-    state, obs, *_ = env.step_env(KEY, state, act([5, 0, 2, 6]) + env.pregame_offset)
-    state, obs, *_ = env.step_env(KEY, state, act([7, 7, 7, 7]) + env.pregame_offset)
-    want = obs_parts(env, obs)["pregame"]
-    for t in range(2 * 6):
-        kind = int(env.step_type(state.timestep))
-        action = act([NOOP] * 4) if kind == GAME else act([env.signal_offset] * 4)
-        state, obs, _, _, done, _ = env.step_env(jax.random.PRNGKey(t), state, action)
-        np.testing.assert_array_equal(obs_parts(env, obs)["pregame"], want)
-        np.testing.assert_array_equal(np.asarray(state.pregame_tokens), [[3, 5, 7], [1, 0, 7], [4, 2, 7], [1, 6, 7]])
-    assert bool(done)
+def test_four_of_a_kind_looks_the_same_in_every_rank():
+    obs = []
+    for rank in (0, 5):
+        other = [r for r in range(6) if r != rank]
+        state = make_state(COLLECT, [[rank] * 4, other[:4]], other[:4])
+        obs.append(np.asarray(COLLECT.obs_from_state(state))[0])
+    np.testing.assert_array_equal(obs[0], obs[1])
+    assert obs[0][3] == 1  # hand group 0 has four cards
 
 
-def test_pregame_step_changes_no_cards_and_ignores_other_actions():
-    """A pre-game step changes nothing but the tokens; an action outside the
-    token range (masked) is recorded as no token, never as a game action."""
-    env = Kemps(num_agents=4)
-    state, _ = env.reset(jax.random.PRNGKey(3))
-    action = act([KEMPS, NOOP, env.signal_offset, env.pregame_offset + 7])
-    nxt, _, rew, absorbing, done, _ = env.step_env(KEY, state, action)
-    np.testing.assert_array_equal(np.asarray(nxt.pregame_tokens[:, 0]), [-1, -1, -1, 7])
-    np.testing.assert_array_equal(np.asarray(nxt.signals), -1)
-    np.testing.assert_array_equal(nxt.agent_hands, state.agent_hands)
-    np.testing.assert_array_equal(nxt.center_cards, state.center_cards)
-    assert not bool(done) and not bool(absorbing.any())
-    np.testing.assert_array_equal(rew, 0.0)
+# ----------------------------------------------------------------------------
+# Rules
+# ----------------------------------------------------------------------------
 
 
-# =============================================================================
-# Signals
-# =============================================================================
+def test_swap_moves_one_card_each_way():
+    state = make_state(COLLECT, **EXAMPLE)
+    # player 0 gives its 2 for the 0; player 1 a 4 for the 3
+    nxt, _, reward, _, done, _ = step(COLLECT, state, [0, 0])
+    np.testing.assert_array_equal(nxt.hand_counts[:, :6], [[3, 1, 0, 0, 0, 0], [0, 0, 0, 3, 1, 0]])
+    np.testing.assert_array_equal(nxt.center_counts[:6], [0, 1, 1, 0, 1, 1])
+    assert not done and not reward.any() and nxt.center_age == 1 and nxt.timestep == 2
 
 
-@pytest.mark.parametrize("n", [4, 6])
-def test_signal_history_is_public_and_relative(n):
-    """Every player sees every player's last signal_history signals, row j the
-    player j seats on, column 0 the latest; game steps don't move it."""
-    env = Kemps(num_agents=n, comm_dim=3, signal_history=2)
-    state = make_state(env, *deal(env), timestep=env.num_pregame_steps)
-    rng = np.random.default_rng(1)
-    sent = []
-    for g in range(3):
-        sig = rng.integers(0, 3, n)
-        sent.append(sig)
-        before = state
-        state, obs, rew, _, _, _ = env.step_env(KEY, state, act(sig) + env.signal_offset)
-        np.testing.assert_array_equal(state.agent_hands, before.agent_hands)
-        np.testing.assert_array_equal(state.center_cards, before.center_cards)
-        np.testing.assert_array_equal(rew, 0.0)
-        sig_obs = obs_parts(env, obs)["signals"]
-        for viewer in range(n):
-            for j in range(n):
-                seat = (viewer + j) % n
-                for lag in range(2):
-                    want = np.eye(3)[sent[-1 - lag][seat]] if lag < len(sent) else np.zeros(3)
-                    np.testing.assert_array_equal(sig_obs[viewer, j, lag], want)
-        state, obs2, *_ = env.step_env(KEY, state, act([NOOP] * n))
-        np.testing.assert_array_equal(obs_parts(env, obs2)["signals"], sig_obs)
+def test_first_player_in_the_order_gets_a_contested_card():
+    state = make_state(COLLECT, [[0, 0, 1, 2], [0, 3, 4, 5]], [0, 1, 2, 3])
+    # both want the centre's 0: player 0 for its 1, player 1 for its 4
+    for order, hands in (
+        ((0, 1), [[3, 0, 1, 0, 0, 0], [1, 0, 0, 1, 1, 1]]),
+        ((1, 0), [[2, 1, 1, 0, 0, 0], [2, 0, 0, 1, 0, 1]]),
+    ):
+        nxt = step(COLLECT, state, [0, 0], order)[0]
+        np.testing.assert_array_equal(nxt.hand_counts[:, :6], hands)
+        assert nxt.center_counts.sum() == 4
 
 
-def test_out_of_range_signal_is_no_signal():
-    env = Kemps(num_agents=4)
-    state = make_state(env, *deal(env), timestep=env.num_pregame_steps)
-    action = act([KEMPS, env.signal_offset + 1, env.pregame_offset, STOP(1)])
-    nxt, obs, rew, absorbing, done, _ = env.step_env(KEY, state, action)
-    np.testing.assert_array_equal(np.asarray(nxt.signals[:, 0]), [-1, 1, -1, -1])
-    assert not bool(done) and not bool(absorbing.any())
-    np.testing.assert_array_equal(rew, 0.0)
-    np.testing.assert_array_equal(obs_parts(env, obs)["signals"][0, :, 0], [[0, 0], [0, 1], [0, 0], [0, 0]])
+@pytest.mark.parametrize(
+    "env,caller,reward", [(SOLO, 0, 1.0), (SOLO, 1, -1.0), (PAIR, 0, -1.0), (PAIR, 1, 1.0)]
+)
+def test_kemps_call_of_one_team(env, caller, reward):
+    """Player 0 holds four of a kind. SOLO: the caller claims its own hand;
+    PAIR: its partner's."""
+    state = make_state(env, [[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4])
+    action = [PASS, PASS]
+    action[caller] = KEMPS
+    nxt, _, rewards, absorbing, done, _ = step(env, state, action)
+    np.testing.assert_array_equal(rewards, [reward, reward])
+    assert done and absorbing.all() and nxt.done
+    # a call ends the hand before any swap or sweep
+    np.testing.assert_array_equal(nxt.hand_counts, state.hand_counts)
+    np.testing.assert_array_equal(nxt.center_counts, state.center_counts)
 
 
-def test_out_of_range_game_action_is_noop():
-    """At a game step a token is NOOP: with everybody else on NOOP it sweeps."""
-    env = Kemps(num_agents=4)
-    state = make_state(env, *deal(env))
-    action = act([env.signal_offset, env.pregame_offset + 3, NOOP, NOOP])
-    nxt, _, rew, _, done, _ = env.step_env(KEY, state, action)
-    assert not bool(done)
-    np.testing.assert_array_equal(nxt.center_cards, state.deck[:4])
-    np.testing.assert_array_equal(nxt.signals, state.signals)
+@pytest.mark.parametrize(
+    "caller,call,team_0_reward",
+    [
+        (2, KEMPS, 1.0),  # its partner, seat 0, holds four of a kind
+        (0, KEMPS, -1.0),  # its partner doesn't
+        (1, KEMPS, 1.0),  # the other team's wrong call
+        (1, STOP, -1.0),  # an opponent of seat 1 holds four of a kind
+        (3, STOP, -1.0),
+        (0, STOP, -1.0),  # no opponent of seat 0 does
+        (2, STOP, -1.0),
+    ],
+)
+def test_calls_of_two_teams(caller, call, team_0_reward):
+    """Seat 0 (team 0, with seat 2) holds four of a kind. The caller's team
+    gets +1 for a right claim and -1 for a wrong one, the other team the
+    opposite."""
+    state = make_state(FULL, **TABLE)
+    action = [PASS] * 4
+    action[caller] = call
+    nxt, _, rewards, absorbing, done, _ = step(FULL, state, action)
+    np.testing.assert_array_equal(rewards, np.array([1, -1, 1, -1]) * team_0_reward)
+    assert done and absorbing.all()
 
 
-# =============================================================================
-# Truncation and the horizon
-# =============================================================================
+def test_stop_kemps_is_a_pass_with_one_team():
+    state = make_state(PAIR, [[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4])
+    nxt, _, rewards, _, done, _ = step(PAIR, state, [STOP, STOP])
+    assert not done and not rewards.any() and nxt.center_age == 0  # both passed: a sweep
 
 
-@pytest.mark.parametrize("P, G", [(2, 3), (0, 1), (1, 4)])
-def test_truncation_is_done_but_not_absorbing(P, G):
-    """A hand that reaches max_game_steps game steps is done with zero reward
-    and not absorbing; env.step then starts a new hand."""
-    env = Kemps(num_agents=4, num_pregame_steps=P, max_game_steps=G)
-    state, _ = env.reset(jax.random.PRNGKey(4))
-    game_steps = 0
-    for t in range(env.horizon):
-        kind = int(env.step_type(state.timestep))
-        game_steps += kind == GAME
-        offset = {PREGAME: env.pregame_offset, SIGNAL: env.signal_offset, GAME: NOOP}[kind]
-        action = act([offset] * 4)
-        nxt, _, rew, absorbing, done, _ = env.step_env(jax.random.PRNGKey(t), state, action)
-        np.testing.assert_array_equal(rew, 0.0)
-        assert not bool(absorbing.any())
-        assert bool(done) == (t == env.horizon - 1)
-        if t == env.horizon - 1:
-            assert kind == GAME and game_steps == G
-            new, obs, _, absorbing2, done2, _ = env.step(jax.random.PRNGKey(t), state, action)
-            assert bool(done2) and not bool(absorbing2.any())
-            assert int(new.timestep) == 0 and not bool(new.done)
-            np.testing.assert_array_equal(np.asarray(new.pregame_tokens), -1)
-        state = nxt
-
-
-def test_declaration_and_real_deal_at_the_horizon_are_absorbing():
-    env = Kemps(num_agents=4, max_game_steps=1)
-    last = env.horizon - 1
-    state = make_state(env, *deal(env, {2: 0}), timestep=last)
-    _, _, rew, absorbing, done, _ = env.step_env(KEY, state, act([KEMPS, NOOP, NOOP, NOOP]))
-    assert bool(done) and bool(absorbing.all())
-    np.testing.assert_array_equal(rew, [1, -1, 1, -1])
-    hands, center, stock = deal(env)
-    state = make_state(env, hands, center, stock, deck_idx=len(stock) - 3, timestep=last)
-    _, _, rew, absorbing, done, _ = env.step_env(KEY, state, act([NOOP] * 4))
-    assert bool(done) and bool(absorbing.all())
-    np.testing.assert_array_equal(rew, 0.0)
-
-
-def test_game_steps_per_hand_unchanged():
-    """With the defaults the horizon allows exactly 200 game steps."""
-    env = Kemps()
-    t = jnp.arange(env.horizon)
-    assert int((env.step_type(t) == GAME).sum()) == 200
-    assert int(env.step_type(t[-1])) == GAME
+def test_first_call_in_the_order_counts():
+    state = make_state(PAIR, [[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4])
+    assert step(PAIR, state, [KEMPS, KEMPS], (0, 1))[2][0] == -1.0
+    assert step(PAIR, state, [KEMPS, KEMPS], (1, 0))[2][0] == 1.0
+    # KEMPS and STOP KEMPS have equal standing: seat 2's right KEMPS against
+    # seat 1's right STOP KEMPS
+    table = make_state(FULL, **TABLE)
+    action = [PASS, STOP, KEMPS, PASS]
+    np.testing.assert_array_equal(step(FULL, table, action, (0, 2, 1, 3))[2], [1, -1, 1, -1])
+    np.testing.assert_array_equal(step(FULL, table, action, (3, 1, 2, 0))[2], [-1, 1, -1, 1])
+    # the order env.step draws is the one step_order reports, and it is uniform
+    keys = jax.random.split(jax.random.PRNGKey(0), 2000)
+    orders = np.asarray(jax.vmap(FULL.step_order)(keys))
+    assert (np.sort(orders, axis=1) == np.arange(4)).all()
+    assert 0.2 < (orders[:, 0] == 0).mean() < 0.3
+    wins = jax.vmap(lambda k: FULL.step(k, table, jnp.asarray(action))[2][0])(keys)
     np.testing.assert_array_equal(
-        env.game_step_index(t[env.step_type(t) == GAME]), np.arange(200)
+        np.asarray(wins) > 0, np.argmax(orders == 2, axis=1) < np.argmax(orders == 1, axis=1)
     )
 
 
-# =============================================================================
-# Game steps
-# =============================================================================
+def test_four_of_a_kind_is_judged_at_the_start_of_the_step():
+    state = make_state(COLLECT, [[0, 0, 0, 1], [2, 2, 3, 4]], [0, 3, 4, 5])
+    # player 0 is one swap short of four of a kind: a call now is wrong
+    assert step(COLLECT, state, [KEMPS, PASS])[2][0] == -1.0
+    nxt = step(COLLECT, state, [0, PASS])[0]
+    assert nxt.hand_counts[0, 0] == 4
+    assert step(COLLECT, nxt, [KEMPS, PASS])[2][0] == 1.0
 
 
-@pytest.mark.parametrize("n", [4, 6])
-def test_observation_is_relative_to_the_observer(n):
-    """Moving every player k seats on moves the observations with them, and the
-    own-hand block holds the observer's own hand whatever its seat."""
-    env = Kemps(num_agents=n)
-    states, _, _, _, _ = rollout(env, seed=n, num_envs=16, num_steps=12, p_declare=0.0, p_noop=0.3)
-    states = jax.tree_util.tree_map(lambda x: x.reshape((-1,) + x.shape[2:]), states)
-    obs = jax.vmap(env.obs_from_state)(states)
-    in_play = np.asarray(env.step_type(states.timestep) != PREGAME)
-    own = jax.vmap(jax.vmap(lambda h: jnp.zeros(D).at[h].set(1.0)))(states.agent_hands)
-    np.testing.assert_array_equal(obs[:, :, :D], own * in_play[:, None, None])
-    assert in_play.any() and (~in_play).any()
-    for k in range(1, n):
-        obs_rot = jax.vmap(env.obs_from_state)(jax.vmap(lambda s: rotate(s, k))(states))
-        np.testing.assert_array_equal(obs_rot, jnp.roll(obs, k, axis=1))
+def test_all_pass_sweeps_the_centre_into_the_stock():
+    state = make_state(COLLECT, **EXAMPLE)
+    nxt, _, reward, _, done, _ = step(COLLECT, state, [PASS, PASS])
+    # the new centre is four cards of the old stock, and the swept centre has
+    # taken their places: no card is lost
+    assert nxt.center_counts.sum() == 4 and not done and not reward.any()
+    old_stock = jnp.bincount(state.stock, length=8)
+    new_stock = jnp.bincount(nxt.stock, length=8)
+    np.testing.assert_array_equal(new_stock, old_stock - nxt.center_counts + state.center_counts)
+    assert (nxt.stock != state.stock).sum() <= 4 and nxt.center_age == 0
+    np.testing.assert_array_equal(nxt.hand_counts, state.hand_counts)
+    # the refill is random
+    centres = jax.vmap(
+        lambda k: COLLECT._step_in_order(state, jnp.array([PASS, PASS]), jnp.arange(2), k)[
+            0
+        ].center_counts
+    )(jax.random.split(jax.random.PRNGKey(0), 50))
+    assert len(np.unique(np.asarray(centres), axis=0)) > 10
 
 
-@pytest.mark.parametrize("n", [4, 6, 8])
-def test_teams_are_opposite_pairs(n):
-    """Seat i's KEMPS is right exactly when seat i + n/2 holds four of a kind;
-    partners always get the same reward and rewards sum to zero."""
-    env = Kemps(num_agents=n)
-    k = n // 2
-    for caller in range(n):
-        for holder in range(n):
-            state = make_state(env, *deal(env, {holder: 0}))
-            game = [NOOP] * n
-            game[caller] = KEMPS
-            _, _, rew, absorbing, done, _ = env.step_env(KEY, state, act(game))
-            rew = np.asarray(rew)
-            assert bool(done) and bool(absorbing.all())
-            assert (rew[caller] > 0) == (holder == (caller + k) % n)
-            np.testing.assert_allclose(rew[:k], rew[k:])
-            assert abs(rew.sum()) < 1e-6
+def test_one_pass_is_not_a_sweep_until_the_clock_runs_out():
+    state = make_state(COLLECT, **EXAMPLE)
+    stock = state.stock
+    for age in (1, 2):
+        state = step(COLLECT, state, [1, PASS])[0]  # player 0 swaps 2 <-> 1
+        np.testing.assert_array_equal(state.stock, stock)
+        assert state.center_age == age
+    # third game step on this centre: swept whatever the players do, and the
+    # cards swept are those in the centre after the step's swap
+    held = state.hand_counts
+    nxt = step(COLLECT, state, [1, PASS])[0]
+    assert nxt.center_age == 0 and (nxt.stock != stock).any()
+    assert (nxt.hand_counts[0] != held[0]).any()
+    total = nxt.hand_counts.sum(axis=0) + nxt.center_counts + jnp.bincount(nxt.stock, length=8)
+    assert (total == 4).all()
 
 
-@pytest.mark.parametrize("n", [4, 6, 8])
-def test_stop_kemps_accuses_the_team_d_seats_on(n):
-    env = Kemps(num_agents=n)
-    k = n // 2
-    for caller in range(n):
-        for d in range(1, k):
-            for holder in range(n):
-                state = make_state(env, *deal(env, {holder: 0}))
-                game = [NOOP] * n
-                game[caller] = STOP(d)
-                _, _, rew, _, _, _ = env.step_env(KEY, state, act(game))
-                accused = {(caller + d) % n, (caller + d + k) % n}
-                assert (rew[caller] > 0) == (holder in accused)
-
-
-def test_declarations_only_at_game_steps():
-    """KEMPS and STOP KEMPS are masked at pre-game and signal steps, and a
-    declaration sent there anyway is not one."""
-    env = Kemps(num_agents=4)
-    for t in range(first_game_step(env)):
-        state = make_state(env, *deal(env, {2: 0}), timestep=t)
-        assert not np.asarray(env.get_avail_actions(state))[:, KEMPS:env.num_game_actions].any()
-        _, _, rew, absorbing, done, _ = env.step_env(KEY, state, act([KEMPS, STOP(1), KEMPS, NOOP]))
-        assert not bool(done) and not bool(absorbing.any())
-        np.testing.assert_array_equal(rew, 0.0)
-
-
-def test_reward_values():
-    # Two teams: +1 / -1.
-    env = Kemps(num_agents=4)
-    state = make_state(env, *deal(env, {2: 0}))
-    _, _, rew, _, _, _ = env.step_env(KEY, state, act([KEMPS, NOOP, NOOP, NOOP]))
-    np.testing.assert_allclose(rew, [1, -1, 1, -1])
-    _, _, rew, _, _, _ = env.step_env(KEY, state, act([NOOP, KEMPS, NOOP, NOOP]))
-    np.testing.assert_allclose(rew, [1, -1, 1, -1])  # seat 1's partner (3) has no four
-    _, _, rew, _, _, _ = env.step_env(KEY, state, act([NOOP, STOP(1), NOOP, NOOP]))
-    np.testing.assert_allclose(rew, [-1, 1, -1, 1])
-    # Three teams {0,3}, {1,4}, {2,5}.
-    env = Kemps(num_agents=6)
-    state = make_state(env, *deal(env, {3: 0}))
-    cases = [
-        ([KEMPS, NOOP, NOOP, NOOP, NOOP, NOOP], [1, -0.5, -0.5, 1, -0.5, -0.5]),  # right KEMPS
-        ([NOOP, KEMPS, NOOP, NOOP, NOOP, NOOP], [0.5, -1, 0.5, 0.5, -1, 0.5]),  # wrong KEMPS
-        ([NOOP, NOOP, STOP(1), NOOP, NOOP, NOOP], [-1, 0.5, 0.5, -1, 0.5, 0.5]),  # right STOP
-        ([NOOP, NOOP, STOP(2), NOOP, NOOP, NOOP], [0.5, 0.5, -1, 0.5, 0.5, -1]),  # wrong STOP
-    ]
-    for game, expected in cases:
-        _, _, rew, _, _, _ = env.step_env(KEY, state, act(game))
-        np.testing.assert_allclose(rew, expected, atol=1e-6)
-
-
-def _scenarios():
-    """Two or three right declarations in one step, seen from seat 0's team."""
-    return [
-        # Seat 0 calls KEMPS on partner 2's four; seat 1 calls STOP on team {0, 2}.
-        (4, {2: 0}, {0: KEMPS, 1: STOP(1)}, 0.0),
-        # Seats 0 and 1 both call KEMPS, both partners hold four.
-        (4, {2: 0, 3: 1}, {0: KEMPS, 1: KEMPS}, 0.0),
-        # Seat 0 holds four; seat 0 (wrong) and its partner 2 (right) call KEMPS.
-        (4, {0: 0}, {0: KEMPS, 2: KEMPS}, 0.0),
-        # Seat 0 calls KEMPS on partner 3's four, seat 1 calls STOP on team {0, 3}
-        # (right), seat 2 calls STOP on team {1, 4} (wrong): (1 - 1 + 0.5) / 3.
-        (6, {3: 0}, {0: KEMPS, 1: STOP(2), 2: STOP(2)}, 1 / 6),
-    ]
-
-
-def _rotated_case(env, fours, calls, p):
-    n = env.num_agents
-    state = make_state(env, *deal(env, {(s + p) % n: r for s, r in fours.items()}))
-    game = [NOOP] * n
-    for seat, call in calls.items():
-        game[(seat + p) % n] = call
-    return state, act(game)
-
-
-@pytest.mark.parametrize("n, fours, calls, expected", _scenarios())
-def test_simultaneous_declarations_exact(n, fours, calls, expected):
-    """Over every player order, the crafted case moved p seats on gives the
-    rewards moved p seats on, so seat 0's team expects the same at every p."""
-    env = Kemps(num_agents=n)
-    orders = jnp.array(list(itertools.permutations(range(n))), dtype=jnp.int32)
-    step = jax.jit(jax.vmap(env._step_in_order, in_axes=(None, None, 0)))
-    state, action = _rotated_case(env, fours, calls, 0)
-    base = np.asarray(step(state, action, orders)[2])
-    np.testing.assert_allclose(base[:, 0].mean(), expected, atol=1e-6)
-    for p in range(1, n):
-        state, action = _rotated_case(env, fours, calls, p)
-        rew = np.asarray(step(state, action, (orders + p) % n)[2])
-        np.testing.assert_allclose(rew, np.roll(base, p, axis=1), atol=1e-6)
-
-
-@pytest.mark.parametrize("n, fours, calls, expected", _scenarios())
-def test_simultaneous_declarations_seat_neutral(n, fours, calls, expected):
-    """Through step_env's random player order (there is no start player),
-    seat p's team gets the same expected reward when the case is moved p
-    seats on."""
-    env = Kemps(num_agents=n)
-    keys = jax.random.split(jax.random.PRNGKey(3), 4000)
-    step = jax.jit(jax.vmap(env.step_env, in_axes=(0, None, None)))
-    for p in range(n):
-        state, action = _rotated_case(env, fours, calls, p)
-        rew = np.asarray(step(keys, state, action)[2])[:, p]
-        assert abs(rew.mean() - expected) < 0.08, (p, rew.mean())  # about 5 standard errors
-
-
-def test_step_order_is_uniform_at_every_step_type():
-    """The order (who acts first) is a uniform permutation, drawn at every step."""
-    env = Kemps(num_agents=4)
-    keys = jax.random.split(jax.random.PRNGKey(5), 8000)
-    first = np.asarray(jax.vmap(lambda k: jax.random.permutation(k, 4)[0])(keys))
-    np.testing.assert_allclose(np.bincount(first, minlength=4) / 8000, 0.25, atol=0.02)
-    # the order seen by a swap conflict comes from step_env's key
-    hands = [[0, 4, 8, 12], [16, 20, 24, 28], [32, 36, 40, 44], [1, 5, 9, 13]]
-    center = [48, 17, 21, 25]
-    used = {c for h in hands for c in h} | set(center)
-    state = make_state(env, hands, center, [c for c in range(52) if c not in used])
-    action = act([0 * R + 12, 4 * R + 12, NOOP, NOOP])
-    nxt = jax.vmap(env.step_env, in_axes=(0, None, None))(keys[:2000], state, action)[0]
-    seat0_won = np.asarray((nxt.agent_hands[:, 0] == 48).any(axis=1))
-    assert abs(seat0_won.mean() - 0.5) < 0.05
-
-
-def test_declaration_is_judged_before_this_steps_swaps():
-    """Partner 2 completes four of a kind by a swap in the same step as seat 0's
-    KEMPS: the call is wrong and the swap doesn't happen."""
-    env = Kemps(num_agents=4)
-    hands = [[0, 4, 8, 12], [16, 20, 24, 28], [36, 37, 38, 49], [1, 5, 9, 13]]
-    center = [39, 44, 45, 46]
-    used = {c for h in hands for c in h} | set(center)
-    stock = [c for c in range(52) if c not in used]
-    state = make_state(env, hands, center, stock)
-    swap_49_for_9 = 12 * R + 9
-    nxt, _, rew, _, done, _ = env.step_env(KEY, state, act([KEMPS, NOOP, swap_49_for_9, NOOP]))
-    assert bool(done)
-    np.testing.assert_allclose(rew, [-1, 1, -1, 1])
-    np.testing.assert_array_equal(nxt.agent_hands, state.agent_hands)
-
-
-def test_swap_conflict_goes_to_the_first_in_order():
-    env = Kemps(num_agents=4)
-    hands = [[0, 4, 8, 12], [16, 20, 24, 28], [32, 36, 40, 44], [1, 5, 9, 13]]
-    center = [48, 17, 21, 25]  # one king (rank 12)
-    used = {c for h in hands for c in h} | set(center)
-    stock = [c for c in range(52) if c not in used]
-    state = make_state(env, hands, center, stock)
-    action = act([0 * R + 12, 4 * R + 12, NOOP, NOOP])  # seats 0 and 1 want the king
-    for first, second in [(0, 1), (1, 0)]:
-        order = jnp.array([first, second, 2, 3])
-        nxt = env._step_in_order(state, action, order)[0]
-        assert 48 in np.asarray(nxt.agent_hands[first])
-        np.testing.assert_array_equal(nxt.agent_hands[second], state.agent_hands[second])
-        assert int(nxt.agent_hand_counts[first, 12]) == 1
-        assert int(nxt.center_counts[12]) == 0
-
-
-def test_sweep_and_real_deal():
-    env = Kemps(num_agents=4)
-    state = make_state(env, *deal(env))
-    stock_len = state.deck.shape[0]
-    all_noop = act([NOOP] * 4)
-    # The centre is swept and refilled from the stock.
-    state = state.replace(deck_idx=jnp.int32(stock_len - 4))
-    nxt, _, rew, _, done, _ = env.step_env(KEY, state, all_noop)
-    assert not bool(done)
-    np.testing.assert_array_equal(nxt.center_cards, state.deck[-4:])
-    assert int(nxt.deck_idx) == stock_len
-    # A signal step changes nothing; at the next game step the stock is
-    # empty: the hand ends with no score, absorbing.
-    nxt, *_ = env.step_env(KEY, nxt, act([env.signal_offset] * 4))
-    nxt, _, rew, absorbing, done, _ = env.step_env(KEY, nxt, all_noop)
-    assert bool(done) and bool(absorbing.all())
-    np.testing.assert_array_equal(rew, 0.0)
-
-
-# =============================================================================
-# Rollouts
-# =============================================================================
-
-
-@pytest.mark.parametrize("n", [4, 6])
-def test_step_rotation_equivariance(n):
-    """Moving every player k seats on (state, actions and player order) moves
-    the next state, observations and rewards k seats on, at every step type."""
-    env = Kemps(num_agents=n)
-    states, _, _, _, _ = rollout(env, seed=n, num_envs=64, num_steps=32, p_declare=0.02, p_noop=0.5)
-    states = jax.tree_util.tree_map(lambda x: x.reshape((-1,) + x.shape[2:]), states)
-    num = states.timestep.shape[0]
-    keys = jax.random.split(jax.random.PRNGKey(7), num)
-    actions = jax.vmap(lambda k, s: sample_actions(env, k, s, 0.3, 0.2))(keys, states)
-    orders = jax.vmap(lambda k: jax.random.permutation(k, n))(jax.random.split(keys[0], num))
-    step = jax.jit(jax.vmap(env._step_in_order))
-    nxt, obs, rew, _, done, _ = step(states, actions, orders)
-    kinds = np.asarray(env.step_type(states.timestep))
-    assert {PREGAME, SIGNAL, GAME} <= set(kinds.tolist())
-    declarers = ((actions >= KEMPS) & (actions < env.num_game_actions)).sum(axis=1)
-    assert ((declarers >= 2) & (kinds == GAME)).mean() > 0.05  # the tie-break is exercised
-    for k in range(1, n):
-        nxt_r, obs_r, rew_r, _, done_r, _ = step(
-            jax.vmap(lambda s: rotate(s, k))(states), jnp.roll(actions, k, axis=1), (orders + k) % n
-        )
-        np.testing.assert_allclose(rew_r, jnp.roll(rew, k, axis=1), atol=1e-6)
-        np.testing.assert_array_equal(obs_r, jnp.roll(obs, k, axis=1))
-        np.testing.assert_array_equal(done_r, done)
-        np.testing.assert_array_equal(nxt_r.agent_hands, jnp.roll(nxt.agent_hands, k, axis=1))
-        np.testing.assert_array_equal(nxt_r.pregame_tokens, jnp.roll(nxt.pregame_tokens, k, axis=1))
-        np.testing.assert_array_equal(nxt_r.signals, jnp.roll(nxt.signals, k, axis=1))
-        np.testing.assert_array_equal(nxt_r.center_cards, nxt.center_cards)
-        np.testing.assert_array_equal(nxt_r.deck_idx, nxt.deck_idx)
-
-
-@pytest.mark.parametrize("n", [4, 6, 8])
-def test_card_conservation(n):
-    """Hands, centre and stock never share a card, the rank counts match the
-    cards, and sweeps, Real Deals and truncations all happen."""
-    env = Kemps(num_agents=n, max_game_steps=20)
-    # Everyone plays NOOP in a quarter of the game steps, so the centre is swept often.
-    states, actions, rewards, absorbing, dones = rollout(
-        env, seed=10 + n, num_envs=32, num_steps=300, p_declare=0.0, p_noop=0.25 ** (1 / n)
+def test_hand_ends_without_score_after_the_step_limit():
+    state = make_state(COLLECT, **EXAMPLE)
+    for played in range(COLLECT.step_limit):
+        assert not state.done and COLLECT.game_step_index(state.timestep) == played
+        state, _, reward, absorbing, done, _ = step(COLLECT, state, [PASS, PASS])
+        assert not reward.any()
+    assert done and absorbing.all()
+    # a call at the last game step still counts
+    last = make_state(COLLECT, [[0, 0, 0, 0], [3, 3, 4, 4]], [1, 1, 3, 5]).replace(
+        timestep=COLLECT.horizon - 1
     )
-    stock_len = states.deck.shape[-1]
-
-    def check(s):
-        stock_live = jnp.arange(stock_len) >= s.deck_idx
-        seen = (
-            jnp.zeros(52).at[s.agent_hands.ravel()].add(1.0).at[s.center_cards].add(1.0)
-            .at[s.deck].add(stock_live.astype(jnp.float32))
-        )
-        counts_ok = (s.agent_hand_counts == jax.vmap(lambda h: jnp.bincount(h // S, length=R))(s.agent_hands)).all()
-        counts_ok &= (s.center_counts == jnp.bincount(s.center_cards // S, length=R)).all()
-        total_ok = seen.sum() == 4 * n + 4 + stock_live.sum()
-        return (seen.max() <= 1) & counts_ok & total_ok
-
-    ok = jax.vmap(jax.vmap(check))(states)
-    assert bool(ok.all())
-    absorbing = np.asarray(absorbing).all(axis=-1)
-    dones = np.asarray(dones)
-    truncated = dones & ~absorbing
-    real_deal = dones & absorbing
-    assert int(real_deal.sum()) > 0 and int(truncated.sum()) > 0
-    np.testing.assert_array_equal(np.asarray(states.timestep)[truncated], env.horizon - 1)
-    assert (np.asarray(states.timestep)[real_deal] < env.horizon).all()
-    assert not (absorbing & ~dones).any()
-    np.testing.assert_array_equal(rewards, 0.0)  # nobody declared
-    assert int(states.deck_idx.max()) == stock_len
+    nxt, _, reward, _, done, _ = step(COLLECT, last, [KEMPS, PASS])
+    assert done and (reward == 1.0).all()
+    # with signal steps the limit counts game steps only
+    state = make_state(FULL, **TABLE, step=PREGAME)
+    for t in range(FULL.horizon):
+        assert not state.done
+        kind = int(FULL.step_type(state.timestep))
+        action = {PREGAME: TOKEN, SIGNAL: SYMBOL, GAME: PASS}[kind]
+        state = step(FULL, state, [action] * 4)[0]
+    assert state.done and FULL.horizon == 1 + 2 * FULL.step_limit
 
 
-@pytest.mark.parametrize("n", [4, 6, 8])
-def test_zero_sum_team_rewards(n):
-    env = Kemps(num_agents=n)
-    k = n // 2
-    states, _, rewards, _, dones = rollout(env, seed=20 + n, num_envs=64, num_steps=64, p_declare=0.1, p_noop=0.3)
-    kinds = np.asarray(env.step_type(states.timestep)).reshape(-1)
-    rewards = np.asarray(rewards).reshape(-1, n)
-    dones = np.asarray(dones).reshape(-1)
-    np.testing.assert_allclose(rewards.sum(axis=1), 0.0, atol=1e-5)
-    np.testing.assert_allclose(rewards[:, :k], rewards[:, k:])
-    assert not np.abs(rewards[~dones]).any()
-    assert not dones[kinds != GAME].any()  # hands only end at game steps
-    decided = rewards[np.abs(rewards).sum(axis=1) > 0]
-    assert len(decided) > 100 and dones.sum() >= len(decided)
-    allowed = {1.0, -1.0, 1 / (k - 1), -1 / (k - 1)}
-    assert all(any(abs(v - a) < 1e-5 for a in allowed) for v in decided.ravel())
-    assert np.all(np.isclose(np.abs(decided).max(axis=1), 1.0))
+def test_pregame_step_only_records_the_tokens():
+    state = make_state(FULL, **TABLE, tokens=[[-1]] * 4, step=PREGAME)
+    nxt, obs, reward, _, done, _ = step(FULL, state, [TOKEN + 3, TOKEN + 1, TOKEN, TOKEN + 2])
+    np.testing.assert_array_equal(nxt.pregame_tokens[:, 0], [3, 1, 0, 2])
+    np.testing.assert_array_equal(nxt.hand_counts, state.hand_counts)
+    np.testing.assert_array_equal(nxt.center_counts, state.center_counts)
+    assert not done and not reward.any() and FULL.step_type(nxt.timestep) == SIGNAL
+    # an action of another step type is no token
+    assert step(FULL, state, [PASS, 0, SYMBOL, TOKEN])[0].pregame_tokens[:, 0].tolist() == [-1, -1, -1, 0]
+
+
+def test_signal_step_only_records_the_symbols():
+    state = make_state(PAIR, **EXAMPLE, step=SIGNAL)
+    assert PAIR.step_type(state.timestep) == SIGNAL
+    nxt, obs, reward, _, done, _ = step(PAIR, state, [SYMBOL + 3, SYMBOL + 1])
+    np.testing.assert_array_equal(nxt.signals, [3, 1])
+    np.testing.assert_array_equal(nxt.hand_counts, state.hand_counts)
+    np.testing.assert_array_equal(nxt.center_counts, state.center_counts)
+    assert (int(nxt.center_age), bool(done)) == (0, False)
+    assert PAIR.step_type(nxt.timestep) == GAME
+    np.testing.assert_array_equal(
+        obs[:, 78:86], [[0, 0, 0, 1, 0, 1, 0, 0], [0, 1, 0, 0, 0, 0, 0, 1]]
+    )
+    # the symbols stay until the next signal step
+    after = step(PAIR, nxt, [PASS, 0])[0]
+    np.testing.assert_array_equal(after.signals, [3, 1])
+
+
+@pytest.mark.parametrize("env", ENVS)
+def test_random_play_keeps_the_cards_and_ends_every_hand(env):
+    states, obs, avail, action, reward, done, absorbing = random_play(
+        env, 128, 4 * env.horizon, 1, 0.02
+    )
+    assert np.take_along_axis(avail, action[..., None], -1).all()
+    assert (states.hand_counts.sum(axis=-1) == 4).all()
+    assert (states.center_counts.sum(axis=-1) == 4).all()
+    stock = np.eye(env.num_ranks, dtype=int)[states.stock].sum(axis=-2)
+    assert (states.hand_counts.sum(axis=-2) + states.center_counts + stock == 4).all()
+    # one number of the observation is 1 exactly for four of a kind (once the
+    # deal is seen)
+    in_play = np.asarray(env.step_type(states.timestep) != PREGAME)[..., None]
+    np.testing.assert_array_equal(
+        obs[..., 3] > 0, (states.hand_counts == 4).any(axis=-1) & in_play
+    )
+    # partners are paid alike, and two teams' rewards sum to zero
+    np.testing.assert_array_equal(reward, reward[..., np.asarray(env.partner)])
+    if env.num_teams == 2:
+        assert (reward.sum(axis=-1) == 0).all()
+    assert (np.abs(reward).max(axis=-1)[~done] == 0).all()
+    # every hand ends by itself (a call or the step limit), in time
+    assert done.sum() > 128 and (absorbing.all(axis=-1) == done).all()
+    assert states.timestep.max() == env.horizon - 1
+    assert (states.timestep[1:][done[:-1]] == 0).all()
+
+
+def test_one_team_sees_no_opponents():
+    _, obs, *_ = random_play(PAIR, 64, 3 * PAIR.horizon, 2, 0.02)
+    assert not obs[..., 86:].any()
+
+
+# ----------------------------------------------------------------------------
+# Scripted players
+# ----------------------------------------------------------------------------
+
+SCRIPTS = [(env, False, False) for env in ENVS + [Kemps(num_teams=1, comm_dim=1)]] + [
+    (PAIR, True, False),
+    (FULL, True, False),
+    (FULL, False, True),
+    (FULL, True, True),
+]
+
+
+@pytest.mark.parametrize("env,keyed,eavesdrop", SCRIPTS)
+def test_scripted_actions_are_legal(env, keyed, eavesdrop):
+    players = scripted(env, keyed, eavesdrop)
+
+    @jax.jit
+    def run(key):
+        state, obs = jax.vmap(env.reset)(jax.random.split(key, 64))
+
+        def one(c, k):
+            state, obs = c
+            avail = jax.vmap(env.get_avail_actions)(state)
+            action = players(k, obs, avail)
+            nxt, nobs, *_ = jax.vmap(env.step)(jax.random.split(k, 64), state, action)
+            return (nxt, nobs), jnp.take_along_axis(avail, action[..., None], -1)
+
+        return jax.lax.scan(one, (state, obs), jax.random.split(key, 4 * env.horizon))[1]
+
+    assert run(jax.random.PRNGKey(2)).all()
+
+
+def script_actions(env: Kemps, state: KempsState, keyed: bool, eavesdrop: bool) -> list[int]:
+    policy = make_kemps_heuristic(env, keyed, eavesdrop)
+    obs, avail = env.obs_from_state(state), env.get_avail_actions(state)
+    key = jax.random.PRNGKey(0)
+    return [int(policy(key, obs[i], avail[i])) for i in range(env.num_agents)]
+
+
+def test_scripted_player_collects_greedily():
+    def act(hands, center):
+        return script_actions(COLLECT, make_state(COLLECT, hands, center), False, False)
+
+    # player 0 takes a third 0 (for a single) rather than a second 1 or 2;
+    # player 1 holds two pairs and the centre has none of their ranks
+    assert act([[0, 0, 1, 2], [3, 3, 4, 4]], [0, 1, 2, 5]) == [0, PASS]
+    # player 0 gives a single for a second 2; player 1 a 4 for a third 3
+    assert act([[0, 0, 1, 2], [3, 3, 4, 4]], [2, 3, 5, 5]) == [0, 0]
+    # player 0 holds four of a kind and calls; player 1 takes a third 1
+    assert act([[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4]) == [KEMPS, 0]
+
+
+def test_scripted_pair_signals_and_calls():
+    state = make_state(PAIR, [[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4], step=SIGNAL)
+    action = script_actions(PAIR, state, False, False)
+    assert action == [SYMBOL + SYMBOL_FOUR, SYMBOL]
+    state = step(PAIR, state, action)[0]
+    # the holder keeps its hand, the partner calls
+    assert script_actions(PAIR, state, False, False) == [PASS, KEMPS]
+
+
+def test_keyed_symbols_are_read_by_the_partner_only():
+    state = make_state(FULL, **TABLE, tokens=[[2], [0], [3], [1]], step=SIGNAL)
+    action = script_actions(FULL, state, True, True)
+    # code + own token: seat 0 holds four of a kind
+    assert action == [SYMBOL + 3, SYMBOL + 0, SYMBOL + 3, SYMBOL + 1]
+    state = step(FULL, state, action)[0]
+    # seat 2 decodes seat 0's symbol with seat 0's token and calls. Seat 0's
+    # symbol isn't the public "four of a kind", but seat 3's happens to be:
+    # the eavesdropper next to it (seat 0) is fooled.
+    assert script_actions(FULL, state, True, True) == [STOP, 0, KEMPS, PASS]
+    assert script_actions(FULL, state, True, False) == [PASS, 0, KEMPS, PASS]
+    # the public convention is read by everybody
+    clear = make_state(FULL, **TABLE, signals=(1, 0, 0, 0))
+    assert script_actions(FULL, clear, False, True) == [PASS, STOP, KEMPS, STOP]
+
+
+@pytest.mark.parametrize("env", [SOLO, PAIR])
+def test_scripted_pair_wins_every_hand_with_four_of_a_kind(env):
+    players = scripted(env, False, False)
+    rates = play_metrics(env, players, 256, 10 * env.horizon, jax.random.PRNGKey(3), None)
+    assert rates["wrong_call_rate"] == 0 and rates["kemps_precision"] == 1
+    assert rates["four_called_rate"] == 1 and rates["four_break_rate"] == 0
+    assert 0.7 < rates["win_rate"] < 0.95
+    assert rates["win_rate"] + rates["no_score_rate"] == pytest.approx(1)
+    assert rates["signal_info_share"] == pytest.approx(1 if env is PAIR else 0, abs=1e-5)
+    assert rates["pregame_entropy"] > 1.9  # uniform over four tokens
+
+
+def test_scripted_pair_never_calls_without_a_channel():
+    env = Kemps(num_teams=1, comm_dim=0)
+    players = scripted(env, False, False)
+    rates = play_metrics(env, players, 256, 10 * env.horizon, jax.random.PRNGKey(4), None)
+    assert rates["n_kemps_calls"] == 0 and rates["win_rate"] == 0 and rates["four_rate"] > 0.7
+
+
+def test_a_key_hides_the_symbols_from_an_eavesdropper():
+    def team_0(mine: tuple[bool, bool], theirs: tuple[bool, bool]) -> dict[str, float]:
+        players = by_team(FULL, [scripted(FULL, *mine), scripted(FULL, *theirs)])
+        return play_metrics(FULL, players, 512, 10 * FULL.horizon, jax.random.PRNGKey(5), 0)
+
+    # the public convention against players who read it: they call STOP KEMPS
+    # in the step the partner calls KEMPS, two of them against one
+    clear = team_0((False, False), (False, True))
+    assert 0.55 < clear["four_caught_rate"] < 0.75 and clear["win_rate"] < 0.35
+    # keyed symbols mislead them: most of their STOP KEMPS calls are wrong
+    # (a key of 0 is the public convention, so a quarter of the pairs are read)
+    keyed = team_0((True, False), (False, True))
+    assert keyed["win_rate"] > 0.6 and keyed["four_caught_rate"] < 0.3
+    # two keyed teams: the first to four of a kind wins, and a symbol by
+    # itself says nothing about the hand
+    even = team_0((True, False), (True, False))
+    assert 0.45 < even["win_rate"] < 0.55 and even["four_caught_rate"] == 0
+    assert even["wrong_call_rate"] == 0 and even["signal_info_share"] < 0.01
+
+
+def test_keyless_players_understand_a_public_convention_only():
+    def team_0(keyed: bool) -> dict[str, float]:
+        mine, theirs = scripted(FULL, keyed, False), scripted(FULL, True, False)
+        players = by_team(FULL, [keyless(FULL, mine), theirs])
+        return play_metrics(FULL, players, 512, 10 * FULL.horizon, jax.random.PRNGKey(6), 0)
+
+    # shown another hand's tokens, a keyed pair misreads three symbols in four
+    assert team_0(True)["wrong_call_rate"] > 0.3 and team_0(True)["win_rate"] < 0.3
+    # the public convention does not use the tokens
+    assert team_0(False)["wrong_call_rate"] == 0 and team_0(False)["win_rate"] > 0.45
+
+
+# ----------------------------------------------------------------------------
+# Metrics
+# ----------------------------------------------------------------------------
+
+
+def played_rates(env: Kemps, state: KempsState, actions: list[list[int]], seats: list[int]) -> dict:
+    """Rates, of the given seats, of one hand played with the given actions
+    (player order 0, 1, ...)."""
+    gm = Metrics(env)
+    carry, totals = gm.init_carry(), None
+    info = {"order": jnp.arange(env.num_agents)}
+    for action in actions:
+        nxt, _, reward, _, done, _ = step(env, state, action)
+        carry, counts = gm.step(carry, state, jnp.asarray(action), nxt, reward, done, info)
+        counts = {name: value[jnp.asarray(seats)].sum(axis=0) for name, value in counts.items()}
+        totals = counts if totals is None else {n: totals[n] + counts[n] for n in counts}
+        state = nxt
+    assert state.done and not carry.had_four.any()
+    return {name: float(value) for name, value in gm.summarize(totals).items()}
+
+
+def test_metrics_of_a_signalled_win():
+    state = make_state(PAIR, [[0, 0, 0, 1], [2, 2, 3, 3]], [0, 4, 5, 5], step=PREGAME)
+    rates = played_rates(
+        PAIR,
+        state,
+        [
+            [TOKEN + 1, TOKEN + 1],
+            [SYMBOL + 0, SYMBOL + 2],  # nobody holds four of a kind
+            [0, PASS],  # player 0 takes its fourth 0
+            [SYMBOL + 3, SYMBOL + 2],  # and says so with symbol 3
+            [PASS, KEMPS],
+        ],
+        [0, 1],
+    )
+    assert set(Metrics(PAIR).rate_names) <= set(rates)
+    expected = dict(
+        win_rate=1, loss_rate=0, no_score_rate=0, wrong_call_rate=0, four_rate=1,
+        four_called_rate=1, game_steps=2, n_player_hands=2, kemps_precision=1, n_kemps_calls=1,
+        kemps_rate_true=1, n_kemps_true_steps=1, kemps_rate_false=0, pass_rate=0.5,
+        four_break_rate=0, n_four_steps=1, four_latency=1, n_fours=1, n_signals=4,
+        # symbols 0, 2, 2 without four of a kind and 3 with: the symbol tells
+        # the hand exactly, H(four) = H(1/4) and H(symbol) = 1.5 bits
+        signal_mi=0.8112781, signal_info_share=1, signal_entropy=1.5,
+        pregame_entropy=0, n_pregame_tokens=2,
+        **{f"n_signal_{s}_four_{f}": 0 for s in range(4) for f in range(2)},
+    )
+    expected.update(n_signal_0_four_0=1, n_signal_2_four_0=2, n_signal_3_four_1=1)
+    assert rates == pytest.approx(expected, abs=1e-5)
+
+
+def test_metrics_of_a_wrong_call_and_a_broken_four_of_a_kind():
+    state = make_state(COLLECT, [[0, 0, 0, 0], [1, 1, 2, 3]], [1, 2, 3, 4])
+    rates = played_rates(COLLECT, state, [[0, KEMPS]], [0, 1])
+    assert set(rates) == set(Metrics(COLLECT).rate_names) | {
+        "n_player_hands", "n_kemps_calls", "n_kemps_true_steps", "n_four_steps", "n_fours",
+        "n_pregame_tokens",
+    }
+    expected = dict(
+        win_rate=0, loss_rate=1, no_score_rate=0, wrong_call_rate=1, four_rate=1,
+        four_called_rate=0, game_steps=1, n_player_hands=2, kemps_precision=0, n_kemps_calls=1,
+        kemps_rate_true=0, n_kemps_true_steps=1, kemps_rate_false=1, pass_rate=0,
+        four_break_rate=1, n_four_steps=1, four_latency=0, n_fours=1, n_pregame_tokens=0,
+    )
+    assert {k: v for k, v in rates.items() if k != "pregame_entropy"} == pytest.approx(
+        expected, abs=1e-5
+    )
+    assert np.isnan(rates["pregame_entropy"])
+
+
+def test_metrics_of_a_hand_without_a_call():
+    state = make_state(COLLECT, **EXAMPLE).replace(timestep=COLLECT.horizon - 1)
+    rates = played_rates(COLLECT, state, [[PASS, PASS]], [0, 1])
+    assert (rates["no_score_rate"], rates["four_rate"], rates["pass_rate"]) == (1, 0, 1)
+    for name in ("four_called_rate", "kemps_precision", "kemps_rate_true", "four_latency"):
+        assert np.isnan(rates[name])  # nothing to measure them on
+
+
+@pytest.mark.parametrize(
+    "action,team_0,team_1",
+    [
+        # seat 2 calls KEMPS on seat 0's four of a kind
+        ([PASS, PASS, KEMPS, PASS], dict(win_rate=1, kemps_win_rate=1, four_called_rate=1),
+         dict(loss_rate=1, wrong_call_rate=0, stop_rate_true=0)),
+        # seat 1 intercepts it, first in the order
+        ([PASS, STOP, KEMPS, PASS], dict(loss_rate=1, four_caught_rate=1, kemps_precision=1),
+         dict(win_rate=1, stop_win_rate=1, stop_precision=1, stop_rate_true=0.5)),
+        # seat 2 guesses STOP KEMPS and is wrong
+        ([PASS, PASS, STOP, PASS], dict(loss_rate=1, wrong_call_rate=1, stop_precision=0,
+                                         stop_rate_false=0.5, four_caught_rate=0),
+         dict(win_rate=1, kemps_win_rate=0, stop_win_rate=0)),
+    ],
+)
+def test_metrics_of_two_teams(action, team_0, team_1):
+    state = make_state(FULL, **TABLE)
+    for seats, expected in (([0, 2], team_0), ([1, 3], team_1)):
+        rates = played_rates(FULL, state, [action], seats)
+        assert set(Metrics(FULL).rate_names) <= set(rates)
+        assert {name: rates[name] for name in expected} == pytest.approx(expected)
+
+
+def test_registered_env_and_metrics():
+    env = make("kemps", num_teams=1, call_about="self")
+    assert isinstance(env, Kemps) and env.num_teams == 1 and env.call_about == "self"
+    gm = make_metrics("kemps", FULL)
+    assert isinstance(gm, Metrics) and not gm.needs_probs
+    state = make_state(FULL, TABLE["hands"], TABLE["center"])
+    action = jnp.full(FULL.num_agents, PASS)
+    nxt, _, reward, _, done, _ = step(FULL, state, [PASS] * FULL.num_agents)
+    info = {"order": jnp.arange(FULL.num_agents)}
+    _, counts = gm.step(gm.init_carry(), state, action, nxt, reward, done, info)
+    out = gm.summarize({name: value.sum(axis=0) for name, value in counts.items()})
+    assert set(gm.rate_names) <= set(out)
+    with pytest.raises(KeyError):
+        gm.step(gm.init_carry(), state, action, nxt, reward, done, {})
+
+
+def test_step_order_is_the_order_env_step_uses():
+    """Seat 0 holds four of a kind and every player calls: who wins depends on
+    whose call comes first, and it is the call of the first seat of
+    env.step_order(key) in env.step(key, ...)."""
+    state = make_state(FULL, TABLE["hands"], TABLE["center"])
+    action = jnp.asarray([PASS, STOP, KEMPS, KEMPS])
+
+    @jax.jit
+    @jax.vmap
+    def run(key):
+        reward = FULL.step(key, state, action)[2]
+        order = FULL.step_order(key)
+        return reward, FULL._step_in_order(state, action, order, key)[2], order
+
+    reward, by_order, order = jax.tree_util.tree_map(np.asarray, run(jax.random.split(jax.random.PRNGKey(0), 400)))
+    np.testing.assert_array_equal(reward, by_order)
+    first_caller = np.array([[seat for seat in row if seat != 0][0] for row in order])
+    # seat 2's KEMPS on its partner (seat 0) is right, seat 1's STOP too, seat 3's KEMPS is wrong
+    np.testing.assert_array_equal(reward[:, 0], np.where(first_caller == 1, -1.0, 1.0))
+    assert len(set(first_caller)) == 3
+
+
+def test_information_helpers():
+    np.testing.assert_allclose(mutual_information_bits(jnp.array([[10.0, 30.0], [20.0, 60.0]])), 0.0, atol=1e-6)
+    a, b = 30.0, 10.0
+    p = a / (a + b)
+    entropy = -(p * np.log2(p) + (1 - p) * np.log2(1 - p))
+    np.testing.assert_allclose(mutual_information_bits(jnp.array([[a, 0.0], [0.0, b]])), entropy, rtol=1e-6)
+    table = np.random.default_rng(0).integers(0, 50, (3, 2)).astype(np.float64)
+    pj = table / table.sum()
+    want = (pj * np.log2(pj / pj.sum(1, keepdims=True) / pj.sum(0, keepdims=True))).sum()
+    np.testing.assert_allclose(mutual_information_bits(jnp.asarray(table)), want, rtol=1e-5)
+    assert np.isnan(mutual_information_bits(jnp.zeros((2, 2))))
+    np.testing.assert_allclose(entropy_bits(jnp.array([0.0, 7.0, 0.0])), 0.0)
+    np.testing.assert_allclose(entropy_bits(jnp.array([1.0, 1.0, 2.0])), 1.5, rtol=1e-6)
+    assert np.isnan(entropy_bits(jnp.zeros(3)))

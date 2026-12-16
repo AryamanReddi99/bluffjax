@@ -6,108 +6,175 @@
 - Pagat.com, ["Rules of Card Games: Kemps"](https://www.pagat.com/commerce/kemps.html)
 - Bicycle Cards, ["Kemps"](https://bicyclecards.com/how-to-play/kemps/)
 
-
 ## Objective
 
-Each player is partnered with the player seated across the table.
-A team wins a hand by either (a) collecting four cards of one rank and
-covertly signaling this to their partner, who then calls out "KEMPS", or
-(b) noticing an opposing team has four-of-a-kind and calling "STOP KEMPS"
-first.
+Each player is partnered with the player seated across the table. A team wins
+a hand by either (a) collecting four cards of one rank and covertly signalling
+this to the partner, who then calls out "KEMPS", or (b) noticing that an
+opponent holds four of a kind and calling "STOP KEMPS" first.
 
-## Setup
+## The card game
 
-- Usually 4 players (scales up to 4-12 players / 2-6 teams of two in principle).
-- A standard 52-card deck (a second deck for larger groups in some
-  variants).
-- 4 cards face-down to each player and 4 cards face-up in a
-  row in the center.
+Four players in two teams, a standard deck, four cards face down to each
+player and four face up in the centre. Play is simultaneous and unstructured:
+any player may pick up one of the centre cards and discard a card from the
+hand, always keeping four. Once nobody wants the centre cards they are
+discarded and four fresh cards are dealt. A player who holds four of a kind
+tries to flash the team's signal to its partner without the other team
+noticing. The partner calls "KEMPS!": if the hand really is four of a kind the
+team wins the round, if not the other team does. Any player may instead call
+"STOP KEMPS!" on suspicion that an opponent holds four of a kind; whichever
+side was wrong loses. The hand ends the moment a call is resolved.
 
-## 4. Gameplay
+## Environment rules
 
-Play is simultaneous and unstructured. Any player may pick
-up one of the four face-up center cards and
-immediately discard a card from their hand, always keeping
-exactly 4 cards. Once nobody
-wants the exposed center cards, they are discarded for the round and four fresh cards are dealt.
+### Default configuration: `num_teams=2`, `num_ranks=8`, `num_pregame_steps=1`, `pregame_vocab=4`, `comm_dim=4`, `call_about="partner"`, `sweep_after=3`, `step_limit=10`.
 
-Once a player holds four-of-a-kind, they try to covertly flash their
-signal to their partner without the opposing team noticing. The partner,
-recognizing it, calls "KEMPS!", revealing their hand: if it really is
-four-of-a-kind they win the round; if wrong, the calling team wins
-instead. Any player may instead call "CAUGHT!" on suspicion that an
-opponent has four-of-a-kind; the accused reveals their hand, and whichever
-side was wrong loses. The hand ends the instant a call is
-resolved. Some variants count to a specific number of rounds per game.
+- **Players**: `num_teams` teams of two partners, one or two. With two teams
+  partners sit opposite each other: seat `i`'s partner is seat `i + 2` (mod
+  4), team 0 is seats {0, 2} and team 1 seats {1, 3}. Both partners are paid
+  the same reward.
+- **Deck**: `num_ranks` ranks of four suits (32 cards by default). Suits never
+  matter, so the state counts cards by rank.
+- **Deal**: four cards to each player, four face up to the centre; the rest
+  is the stock (12 cards by default). The deal is made at reset but hidden
+  from every observation until the pre-game steps are over.
+- **Steps**: all players act at every step. A hand opens with
+  `num_pregame_steps` pre-game steps; then signal steps and game steps
+  alternate, starting with a signal step (without a signal channel,
+  `comm_dim=0`, every step after the pre-game is a game step).
+- **Player order**: at every step the env draws a uniformly random
+  permutation of the seats. The first player in it gets a card that several
+  want (the others' swaps then do nothing), and the first declaration is the
+  one that counts. There is no start player. Swaps are carried out one
+  player at a time in that order: a player's groups are those of the start
+  of the step, and its swap goes through if the centre holds a card of the
+  wanted rank when its turn comes (one that an earlier player has just put
+  down counts).
+- **Pre-game step**: each player sends one of `pregame_vocab` tokens. Tokens
+  are private to the pair: a player's observation holds its own tokens and
+  its partner's for the whole hand, never an opponent's. The env deals no key
+  and gives tokens no meaning.
+- **Signal step**: each player emits one of `comm_dim` public symbols. The
+  env gives the symbols no meaning. Each player's latest symbol stays in
+  every player's observation until the next signal step.
+- **Game step**: each player swaps one card of its hand for one card of the
+  centre, passes, or declares KEMPS or STOP KEMPS.
+- **KEMPS** claims that the caller's partner holds four of a kind
+  (`call_about="partner"`) or that the caller does (`call_about="self"`).
+  **STOP KEMPS** (two teams only) claims that a player of the other team
+  does. A declaration ends the hand: the caller's team gets +1 if the claim
+  is right and -1 if it is wrong, and the other team, if there is one, the
+  opposite (zero-sum). KEMPS and STOP KEMPS have equal standing: the first
+  declaration in the player order counts, whatever its type. Hands are judged
+  as they are at the start of the step; no swap of that step is carried out.
+- **Sweep**: when every player passes, and in any case after `sweep_after`
+  game steps on the same centre, the four centre cards (as they are after the
+  step's swaps) are swept: four cards drawn at random from the stock are
+  dealt to the centre and the swept cards take their places in the stock. No
+  card ever leaves the hand, so every rank can always make four of a kind and
+  the stock never runs out.
+- **End**: a declaration, or `step_limit` game steps without one (no score).
+  A hand always ends by itself: it is never cut off, `done` and `absorbing`
+  coincide. The horizon is `num_pregame_steps + 2 * step_limit` env steps (21
+  by default; `num_pregame_steps + step_limit` without a signal channel).
 
-## Environment Rules
+Why the cards come back and the limit is short and hidden: the limit stands
+in for a race. With one deal of the stock, or with the steps left in the
+observation, partners can work out from the cards that are gone or from the
+timing of each other's passes when both hold four of a kind, and win without
+signalling; with a long limit both partners simply finish their hands. At the
+default limit a pair of greedy collectors holds a four of a kind in 82% of
+hands and two in 31%, and a player holding one finds its partner holding one
+too 37% of the time, so a call on the partner's hand has to be told.
 
-### Default configuration: `num_agents=4`, `num_ranks=13`, `num_suits=4`, `hand_size=4`, `num_pregame_steps=2`, `pregame_vocab=8`, `comm_dim=2`, `signal_history=4`, `max_game_steps=200`.
+## The curriculum's rungs
 
-**Teams/partners.** `num_agents = n` must be even and at least 4; there are `k = n / 2` teams. Partner = `(agent_idx + k) % n`, team = `agent_idx % k`: partners sit opposite each other and every player sits between two opponents. At the default `n = 4`: team 0 = {0, 2}, team 1 = {1, 3}.
+The game is the same at every setting of `num_teams` and `call_about`, with
+the same observation and action sizes, so a network trained at one setting
+can go on at another.
 
-**Dealing.** The deck (`num_ranks * num_suits` cards, card `c` has rank `c // num_suits`) is shuffled at reset; `hand_size` private cards are dealt to each player, the next 4 form the face-up centre and the rest a face-down stock, drawn as the centre is refreshed. The deal is made at reset but hidden from every observation until the pre-game steps are over.
+| Rung | Setting | What has to be learned |
+|---|---|---|
+| Solo | `num_teams=1, call_about="self"` | Collect four of a kind and call KEMPS on one's own hand. |
+| Pair | `num_teams=1, call_about="partner"` | Tell the partner with a public symbol, and call KEMPS on the partner's symbol. |
+| Full | `num_teams=2, call_about="partner"` | Win the race against another pair that reads the symbols and may call STOP KEMPS. |
 
-**Step types.** There are no turns: at every step all players act at once. A hand is a sequence of steps of three types, fixed by the step's index `t` (env steps since the start of the hand, `Kemps.step_type`):
-- **pre-game steps**, `t < num_pregame_steps`: every player sends a private token in `[0, pregame_vocab)`;
-- then **signal steps** and **game steps** alternate, starting with a signal step: `t - num_pregame_steps` even is a signal step, odd a game step. At a signal step every player emits a public signal in `[0, comm_dim)`; at a game step every player plays a game action.
+With one team the opponents' part of the observation is all zeros and STOP
+KEMPS is never legal. `comm_dim=0` removes the channel: the control for
+whether a result needs the symbols.
 
-Every game randomises who goes first: there is no start player, and at every step (of every type) the env draws a uniformly random permutation of the seats, the step's player order, which orders the swaps and decides which simultaneous declaration counts.
+## Groups
 
-**Action encoding.** One `Discrete(num_actions)` space for all step types, in disjoint ranges:
-- `[0, num_game_actions)`, game actions, `num_game_actions = num_ranks^2 + 1 + k`:
-  - `a < num_ranks^2`: **swap**, `lose_rank = a // num_ranks`, `gain_rank = a % num_ranks`: put the hand's card of `lose_rank` with the lowest card id into the centre and take the centre's card of `gain_rank` with the lowest card id (both chosen before either moves) (`lose_rank == gain_rank` is a legal, pointless swap);
-  - `a == num_ranks^2` (`action_noop`): **NOOP**;
-  - `a == num_ranks^2 + 1` (`action_kemps`): **KEMPS**, claims that the caller's partner holds four of a kind;
-  - `a == num_ranks^2 + 1 + d`, `d = 1..k-1`: **STOP KEMPS d** (CAUGHT), claims that a player of the team of the player `d` seats after the caller (seats `i + d` and `i + d + k`) holds four of a kind. With two teams there is one, `d = 1`, against the opposing team.
-- `[signal_offset, signal_offset + comm_dim)`, `signal_offset = num_game_actions`: signal `a - signal_offset`;
-- `[pregame_offset, pregame_offset + pregame_vocab)`, `pregame_offset = signal_offset + comm_dim`: pre-game token `a - pregame_offset`.
+Observations and actions never name a rank. A **group** is the cards of one
+rank in a hand or in the centre; four cards make at most four groups.
 
-Pre-game tokens and signals have separate ranges so that the two vocabularies can differ in size and a network never confuses a private token with a public signal.
+- A hand's groups are listed from the least valuable: the fewest cards held,
+  then the fewest cards of that rank in the centre.
+- The centre's groups are listed, for each observer, from the most useful:
+  the most cards of that rank the observer holds, then the most cards of that
+  rank in the centre.
 
-**Legal actions** (`get_avail_actions`): only the range of the current step type, and none once the hand is over. Pre-game step: every token. Signal step: every signal. Game step: a swap is legal iff the hand holds a card of `lose_rank` and the centre one of `gain_rank`; NOOP, KEMPS and every STOP KEMPS are always legal (anyone may call at any time; masking calls on the hidden hands would leak them). An action outside the step type's range (masked, so never sampled from a masked policy) counts as no token at a pre-game or signal step and as NOOP at a game step.
+Remaining ties are broken by rank index. Tied groups look exactly the same to
+the player, so the observation does not depend on it. Three aces and three
+jacks therefore give the same observation, and four of a kind is always "hand
+group 0 has four cards": value 3 of the observation is 1 exactly then.
 
-**Pre-game steps.** Each player's token is recorded; nothing else changes. Pre-game tokens are private to the pair: a player's observation holds its own tokens and its partner's, for the whole hand, and never an opponent's. The environment deals no key and gives no meaning to tokens or signals; any convention (for example signals keyed on the pair's tokens) has to be learned.
+## Actions: `Discrete(19 + comm_dim + pregame_vocab)`, 27 by default
 
-**Signal steps.** Each player's signal is pushed onto its signal history (the last `signal_history` signals); nothing else changes. Signals are public: every player sees every player's history.
+| Actions | Meaning | Legal |
+|---|---|---|
+| `4 * i + j`, 0-15 | Swap: give one card of hand group `i`, take one card of centre group `j` | Game step; both groups exist and are of different ranks |
+| 16 | Pass | Game step |
+| 17 | KEMPS | Game step |
+| 18 | STOP KEMPS | Game step, two teams |
+| `19 + s` | Symbol `s` | Signal step |
+| `19 + comm_dim + m` | Pre-game token `m` | Pre-game step |
 
-**Game steps.** If nobody declares and not everyone chose NOOP, swaps are applied one player at a time in the step's player order; a swap that is no longer possible when its turn comes (another player took the card) does nothing. If *every* player chose NOOP, the centre is swept and 4 new cards dealt from the stock; if the stock can't supply 4 more, the hand ends in a scoreless draw (Real Deal). If any player declared KEMPS or STOP KEMPS, no swap happens: the declaration is resolved and the hand ends.
+Action 0 is "give my least valuable card for the most useful centre card".
+Declarations are always legal at a game step: masking a call on the hidden
+hands would leak them. An action outside the step type's range counts as no
+token, no symbol or a pass.
 
-**Declaration resolution.** Only one declaration counts: that of the first declarer in the step's player order, whatever the type (KEMPS and STOP KEMPS have equal standing). It is judged on the hands at the start of the step (that step's swaps don't happen). The losing team gets a letter:
-- **KEMPS**: right if the caller's partner holds four of a kind; then every other team gets a letter, otherwise the caller's team.
-- **STOP KEMPS d**: right if either player of the accused team holds four of a kind; then the accused team gets the letter, otherwise the caller's team.
+## Observation: 94 values by default, all 0 or 1, relative to the observer
 
-**Rewards.** With letters `l_t` in {0, 1} for each team, team `t` gets `k / (k - 1) * (mean(l) - l_t)`, paid to both partners at the step that ends the hand: zero-sum, `+1` for the winners and `-1` for the losers with two teams. All other steps give 0 to everyone.
+| Part | Size | Content |
+|---|---|---|
+| Hand groups | 4 x 8 | Cards held (one-hot 1-4), cards of that rank in the centre (one-hot 0-3) |
+| Centre groups | 4 x 8 | Cards in the centre (one-hot 1-4), cards of that rank held (one-hot 0-3) |
+| Centre clock | `sweep_after` | Game steps already played on this centre (one-hot) |
+| Step type | 3 | Pre-game, signal or game step next |
+| Pre-game tokens | 2 x `num_pregame_steps` x `pregame_vocab` | The observer's tokens, then its partner's (zeros before they are sent) |
+| Symbols | 4 x `comm_dim` | The latest symbol of the observer, its partner, and the two opponents in seat order after the observer (zeros before the first, and for the opponents with one team) |
 
-**End of a hand, truncation.** A hand ends (`done`, and `absorbing` for every player) on a resolved declaration or a Real Deal. A hand that reaches `max_game_steps` game steps without ending is **truncated**: `done` with reward 0 for everyone but *not* absorbing, so that learners bootstrap instead of treating the cut as a draw outcome. The horizon in env steps is `num_pregame_steps + 2 * max_game_steps` (`env.horizon`, 402 by default); the step that reaches it is always a game step, so a hand has at most `max_game_steps` game steps whatever the number of pre-game steps. A declaration or Real Deal at the last game step is a true end (absorbing). `env.step` resets automatically when `done`.
+A missing group is all zeros; the first three parts are all zeros at pre-game
+steps. Nothing shows another player's hand, the steps left, or anything a
+player sent or saw earlier.
 
-**Observations** (`obs_from_state`, shape `(n, obs_dim)`, relative to the observer). Concatenation of:
-1. own hand, `deck_size` binary (all zeros at pre-game steps);
-2. the 4 centre cards, `deck_size` binary, public (all zeros at pre-game steps);
-3. the type of the next step, one-hot over (pre-game, signal, game);
-4. the pair's pre-game tokens, `(2, num_pregame_steps, pregame_vocab)` one-hot: row 0 the observer's own tokens, row 1 its partner's; all zeros for pre-game steps not yet taken;
-5. the signal histories, `(n, signal_history, comm_dim)` one-hot: row `j` is the player `j` seats after the observer (row 0 the observer, row `k` the partner), column 0 the latest signal step; all zeros before a player's first signal.
+## Simplifications vs. the card game
 
-`obs_dim = 2 * deck_size + 3 + 2 * num_pregame_steps * pregame_vocab + n * signal_history * comm_dim` (171 by default) and `num_actions = num_ranks^2 + 1 + k + comm_dim + pregame_vocab` (182 by default).
+- **The signal channel is public and explicit, not a hidden gesture.** Every
+  symbol appears in every player's observation. What can be hidden is its
+  meaning: partners agree on a secret before the deal through the private
+  pre-game tokens (in the card game, partners agree on their signal away from
+  the table), and a symbol keyed on that secret is readable by the partner
+  only. With self-play and one shared network any fixed convention is known
+  to the opponents too, so the tokens have to be unpredictable for a secret
+  to exist.
+- **Signals have their own steps**, one before every game step, and every
+  player must emit a symbol there.
+- **A swap moves exactly one card.**
+- **"First to touch it" is a random player order per step.**
+- **Swept cards return to the stock, and a hand has a step limit** (see
+  above).
+- **Cards are seen by group, not by rank**, which leaves the game's strategy
+  unchanged (ranks are interchangeable) and spares a learner the symmetry.
 
-## Simplifications vs. the standard real-world game
+## Reference players and metrics
 
-- **The signal channel is public and explicit, not a hidden gesture.** In
-  the real game, catching a signal is a perception problem - a covert,
-  deniable gesture opponents must actually notice. Here every signal appears
-  in *every* player's observation; the raw value is never hidden from
-  opponents, so there is no "the other team failed to notice" outcome. What
-  can be hidden is its *meaning*: partners agree on a secret before the deal
-  through the private pre-game tokens (in the real game, partners agree on
-  their signal away from the table), and a signal keyed on that secret is
-  readable by the partner only. With self-play and one shared network, any
-  fixed convention is known to the opponents too, so the pre-game tokens
-  have to be unpredictable for a secret to exist.
-- **Signals have their own steps.** A signal step precedes every game step,
-  and every player must emit a signal there (there is no "no signal"
-  option), rather than the real game's free signalling at any moment.
-- **Swap moves exactly one card at a time**; some real-world descriptions
-  allow taking multiple center cards in one move.
-- **"First to touch it" is replaced by a random per-step player order.**
-- **Hands are cut off** after `max_game_steps` game steps (a truncation, not
-  an outcome of the game).
+`bluffjax/agents/kemps_heuristic.py` has the scripted players a learner is
+measured against (greedy collecting; symbol 1 for four of a kind, shifted by
+the sender's pre-game token when keyed; optionally STOP KEMPS on an
+opponent's public "four of a kind"). `bluffjax/metrics/kemps.py` defines the
+metrics logged under `game/` in training. `bluffjax/examples/kemps/` has the
+curriculum's training and evaluation scripts.

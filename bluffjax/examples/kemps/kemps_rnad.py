@@ -7,10 +7,11 @@ config_rnad.yaml.
 Simultaneous moves: every player decides at every step; the learner sees each
 step as the players' turns one after the other (rnad_common.interleave).
 Teams of two partners, paid alike by the env (Teams in R-NaD's reward
-transformation). A hand cut off at max_game_steps is a truncation. The
-learner plays both partners of one team against random in the other team(s)
-(eval_common.evaluate_kemps) and the bluffjax/metrics/kemps.py metrics of
-every rollout. Units: +1 / -1 per hand with two teams.
+transformation; with one team every player is on the acting player's side).
+A hand never lasts longer than the env horizon. The learner plays both
+partners of one team against random in the other team, if there is one
+(selfplay_common.kemps_game), and the bluffjax/metrics/kemps.py metrics of
+every rollout. Units: +1 / -1 per hand.
 """
 
 import hydra
@@ -20,14 +21,11 @@ from bluffjax.examples.rnad_common import RNaDGame, Teams, run
 from bluffjax.examples.selfplay_common import kemps_game
 from bluffjax.utils.paths import register_resolvers
 
-# Hands are cut off at max_game_steps game steps (the env horizon).
 KEMPS = RNaDGame(
     kemps_game,
     max_episode_length=lambda env: env.horizon,
     # Partners sit opposite: seat i plays in team i % num_teams.
-    teams=lambda env: Teams(
-        env.num_teams, lambda state: env.agent_idxs % env.num_teams
-    ),
+    teams=lambda env: Teams(env.num_teams, lambda state: env.team),
 )
 
 

@@ -170,7 +170,7 @@ def test_script_run(tmp_path, game, algo):
     truncated = [r["episodes_truncated_frac"] for r in records if r["episodes_completed"]]
     if game == "bluff":
         assert all(t == 1.0 for t in truncated)
-    elif game != "kemps":  # a Kemps hand can reach its horizon
+    else:
         assert all(t == 0.0 for t in truncated)
 
     # checkpoints: strict loading, the half and full networks differ
@@ -257,7 +257,7 @@ def test_team_reward_credit(game):
     reward, done = np.asarray(tr.reward), np.asarray(tr.done)
     truncated = np.asarray(tr.truncated).any(-1)
     if parallel:
-        team = np.asarray(env._team_id(jnp.arange(env.num_agents)))
+        team = np.asarray(env.team)
     else:
         roles = np.asarray(states.roles)
         players = np.asarray(tr.player)

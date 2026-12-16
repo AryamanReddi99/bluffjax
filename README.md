@@ -77,9 +77,9 @@ Click a game to play it.
 | Goofspiel | `goofspiel` | ≥2 | N(n+2)+n | N (13; `num_cards`) | Parallel | win rate; exploitability for n = 2, N ≤ 6 |
 | Bluff 🆕 | `bluff` | ≥2 | 270+54n | 13 | AEC | win rate |
 | Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 9+6n+5n² | 3n+2 | AEC | win rate |
-| Kemps 🆕 | `kemps` | 4, 6, 8, … | 139+8n | 180+n/2 | Parallel | win rate |
+| Kemps 🆕 | `kemps` | 4 (2: one team) | 94 | 27 | Parallel | win rate |
 
-<sub>🆕 not previously studied in RL. Sizes are for the default settings (for Kemps: 2 pre-game steps with 8 private tokens, 2 public signals, the last 4 signals of every player observed).</sub>
+<sub>🆕 not previously studied in RL. Sizes are for the default settings (for Kemps: 1 pre-game step with 4 private tokens, 4 public symbols).</sub>
 
 The new games each test something different:
 
@@ -148,7 +148,7 @@ Games take keyword arguments to change the table size and difficulty:
 print(bluffjax.available_envs())
 env = bluffjax.make("bluff", num_agents=4, num_decks=2)                 # bigger table, double deck
 env = bluffjax.make("texas_nolimit_holdem", num_agents=6, init_chips=200)
-env = bluffjax.make("kemps", num_agents=6, comm_dim=4)                  # three teams, more public signals
+env = bluffjax.make("kemps", num_teams=1, call_about="self")            # one pair on its own, the first rung of the curriculum
 ```
 
 ## 🔌 Wrappers
@@ -190,7 +190,7 @@ for agent in env.agent_iter():
     env.step(action)
 ```
 
-A game cut off at the horizon (Bluff, or a Kemps hand that reaches `max_game_steps`) shows up as a truncation: `truncations` in PettingZoo, `infos["truncated"]` in JaxMARL. [`bluffjax/wrappers/demo.py`](bluffjax/wrappers/demo.py) runs each wrapper with random legal actions: `uv run --extra wrappers python bluffjax/wrappers/demo.py`.
+A game cut off at the horizon (Bluff) shows up as a truncation: `truncations` in PettingZoo, `infos["truncated"]` in JaxMARL. [`bluffjax/wrappers/demo.py`](bluffjax/wrappers/demo.py) runs each wrapper with random legal actions: `uv run --extra wrappers python bluffjax/wrappers/demo.py`.
 
 ## ⚡ Speed
 

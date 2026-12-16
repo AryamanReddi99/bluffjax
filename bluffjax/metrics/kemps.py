@@ -1,86 +1,64 @@
-"""Kemps metrics (bluffjax-metrics.md, Kemps).
+"""Behaviour metrics of Kemps (environments/kemps).
 
-The rules they rely on (bluffjax/environments/kemps/kemps.py, rules.md): n =
-2k players form k teams of two partners sitting opposite each other (team t is
-the seats {t, t + k}; seat i's partner is seat i + k mod n). There are no
-turns: at every step every player acts. A hand opens with num_pregame_steps
-pre-game steps (every player sends a token only its partner sees), then
-signal steps and game steps alternate, starting with a signal step
-(Kemps.step_type). At a signal step every player emits a public signal
-(action signal_offset + s, s in 0..comm_dim-1); at a game step every player
-plays a game action (action < num_game_actions): the swaps, NOOP, KEMPS
-(claims that the caller's partner holds four of a kind) and STOP KEMPS d for
-d = 1..k-1 (claims that a player of the team of seat caller + d, i.e. seat
-caller + d or caller + d + k, holds four of a kind; never the caller's own
-team, and with two teams always the other one). Anybody may declare at any
-game step. A declaration ends the hand at once and is judged on the hands at
-the start of the step (that step's swaps don't happen). When several players
-declare in the same step only one declaration counts: the first declarer's in
-the step's player order, a uniformly random permutation that the env draws
-from the key of env.step and doesn't return (see step_order). A hand also
-ends without a call when everybody plays NOOP at a game step and the stock
-can't refill the centre (a real deal, absorbing) or when it is truncated at
-max_game_steps game steps (done, not absorbing). Here a hand ends with a call
-exactly when somebody declared in its last step.
+"Four of a kind" below always means: held at the start of a step, the only
+time it can be acted on (one formed by the last swap of a hand is not seen).
+A team holds four of a kind if either partner does. "The claim" of a KEMPS
+call is that the caller (call_about="self") or its partner
+(call_about="partner") holds four of a kind; the claim of a STOP KEMPS call
+is that an opponent does. When several players declare in one step only the
+first in the step's player order counts (the counting call); every call is
+judged for the per-decision metrics.
 
-"Holds four of a kind" is always about the hands at the start of a game step:
-a player holds four of a kind at game step g if its hand at the start of game
-step g has four cards of one rank, and a team holds four of a kind if either
-partner does. A call is correct as the env judges it: KEMPS if the caller's
-partner holds four of a kind, STOP KEMPS if a player of the accused team does.
+Every count is credited per player, shape (num_agents, ...), so that an
+evaluator can keep one team's. Per hand, from the player's team's side:
+    win_rate          hands the team won (its right call or the other team's
+                      wrong one)
+    loss_rate         hands the team lost
+    no_score_rate     hands that ended without a call
+    kemps_win_rate    hands won by the team's own right KEMPS
+    stop_win_rate     hands won by the team's own right STOP KEMPS
+    wrong_call_rate   hands lost by the team's own wrong call
+    four_rate         hands in which the team held four of a kind
+    four_called_rate  hands won by the team's own right KEMPS / hands in
+                      which it held four of a kind
+    four_caught_rate  hands lost to a right STOP KEMPS / hands in which the
+                      team held four of a kind
+    game_steps        game steps per hand
+Per decision at a game step:
+    kemps_precision   KEMPS calls whose claim is true / KEMPS calls
+    kemps_rate_true   KEMPS calls / decisions at which the claim is true
+    kemps_rate_false  KEMPS calls / decisions at which the claim is false
+    stop_precision    STOP KEMPS calls whose claim is true / STOP KEMPS calls
+    stop_rate_true    STOP KEMPS calls / decisions at which an opponent holds
+                      four of a kind
+    stop_rate_false   STOP KEMPS calls / decisions at which none does
+    pass_rate         passes / decisions
+    four_break_rate   swaps / decisions of a player holding four of a kind
+Per first four of a kind of a player in a hand:
+    four_latency      game steps played before it
+Per symbol (only with a signal channel):
+    signal_mi         mutual information, in bits, of the symbol and whether
+                      its sender holds four of a kind: what somebody who
+                      reads the symbol alone learns. A symbol keyed on the
+                      pair's pre-game tokens has signal_mi near 0 even when
+                      the partner decodes it exactly; four_called_rate and
+                      four_caught_rate measure what the partner and the
+                      opponents make of the symbols.
+    signal_info_share signal_mi / the entropy of whether the sender holds
+                      four of a kind: 1 if the symbol tells it exactly, 0 if
+                      the symbol says nothing about it
+    signal_entropy    entropy of the symbol, in bits
+Per pre-game token (only with pre-game steps):
+    pregame_entropy   entropy, in bits, of the tokens (all positions pooled),
+                      at most log2(pregame_vocab). A constant token (0 bits)
+                      leaves a pair no secret to key its symbols on.
+The stop_ metrics, kemps_win_rate, stop_win_rate and four_caught_rate are
+only reported with two teams. summarize() also returns the counts behind the
+rates (n_...), among them n_signal_{s}_four_{f}: the symbols s from a sender
+holding (f = 1) or not holding (f = 0) four of a kind.
 
-Metrics, each credited per player (counts of shape (num_agents,), and
-(num_agents, comm_dim, 2) and (num_agents, pregame_vocab) for the tables):
-
-kemps_precision: share of KEMPS calls that are correct. Every KEMPS action is
-    a call, also one that loses the race to a simultaneous declaration (it is
-    the caller's decision and is judged the same way). Credited to the
-    caller; n_kemps_calls counts the calls.
-stop_precision: share of STOP KEMPS calls that are correct, every STOP KEMPS
-    action counted as for KEMPS. Credited to the caller; n_stop_calls.
-interception_rate: over the (hand, team T) such that T holds four of a kind
-    at the start of some game step of the hand, the share in which the hand
-    ends with a correct STOP KEMPS against T (the declaration that counts
-    accuses T and is correct). Credited, at the hand's last step, to every
-    player of the other teams; n_opponent_quad_hands counts the (hand, T,
-    player outside T) triples.
-quad_call_rate: over the same (hand, team T), the share in which the hand
-    ends with T's own correct KEMPS (the declaration that counts is a correct
-    KEMPS by a player of T). Credited to both players of T;
-    n_own_quad_hands counts the (hand, T, player of T) triples.
-signal_mi: mutual information, in bits, between a player's signal and
-    whether it holds four of a kind (its hand at that signal step, the same
-    as at the game step that follows), from the joint counts of (signal,
-    holds four of a kind) over the credited players' signal steps. Credited
-    to the signalling player. n_signals counts the signals and
-    n_signal_{s}_quad_{q} the cells of the table (q = 1: holds four of a
-    kind), so that the MI of any sum of tables can be recomputed with
-    mutual_information_bits. It is the plug-in estimate: with a signal
-    independent of the hand its expectation is about
-    (comm_dim - 1) / (2 ln 2 n_signals) bits, not 0. The signals are public,
-    so this is what an eavesdropper who reads the signal alone can learn: a
-    signal keyed on the pair's pre-game tokens has signal_mi near 0 even when
-    the partner decodes it perfectly. (The information given the key,
-    I(signal; four of a kind | the pair's tokens), would need a table over
-    pregame_vocab ** (2 num_pregame_steps) keys per player and many times
-    that many samples, so it is not computed; quad_call_rate,
-    interception_rate and kemps_latency measure what the partners and the
-    opponents make of the signals.)
-pregame_entropy: entropy, in bits, of the pre-game tokens (all positions
-    pooled) of the credited players, at most log2(pregame_vocab). The
-    opponents never see them, so a pair's secret can be no larger than what
-    the tokens carry: a constant token (0 bits) leaves no key to sign with.
-    Credited to the sender; n_pregame_tokens counts the tokens and
-    n_pregame_token_{m} the counts of token m. Plug-in estimate (biased low
-    by about (pregame_vocab - 1) / (2 ln 2 n_pregame_tokens) bits).
-kemps_latency: over the hands that end with a correct KEMPS (the declaration
-    that counts), the number of game steps from the first game step of the
-    hand at which the caller's partner held four of a kind to the call (0:
-    called at the first game step it held them). Credited to the caller;
-    n_quads_called counts the hands.
-A hand truncated at the horizon or ended by a real deal ends without a call:
-its (hand, team) pairs count only in the denominators of interception_rate
-and quad_call_rate.
+step() needs info["order"], the step's player order (Kemps.step_order of the
+key given to env.step).
 """
 
 from typing import NamedTuple
@@ -88,34 +66,9 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from bluffjax.environments.kemps.kemps import GAME, PREGAME, SIGNAL
-from bluffjax.metrics.base import Counts, GameMetrics, credit, rate
-from bluffjax.utils.typing import (
-    Array,
-    BoolArray,
-    FloatArray,
-    IntArray,
-    PRNGKeyArray,
-)
-
-
-def step_order(env, rng: PRNGKeyArray) -> IntArray:
-    """(num_agents,) the player order of env.step(rng, state, action), first
-    to act first: who swaps first and whose declaration counts.
-
-    Kemps doesn't return it: ParallelEnv.step splits rng into
-    (rng_step, rng_reset) and Kemps.step_env draws the order as
-    jax.random.permutation(rng_step, num_agents). (For env.step_env(rng, ...)
-    without the auto-reset the order is jax.random.permutation(rng, n).)
-    Callers pass it to Metrics.step as info["order"].
-    """
-    rng_step, _ = jax.random.split(rng)
-    return jax.random.permutation(rng_step, env.num_agents)
-
-
-def holds_four(env, state) -> BoolArray:
-    """(num_agents,) whether each player's hand has four cards of one rank."""
-    return (state.agent_hand_counts >= 4).any(axis=-1)
+from bluffjax.environments.kemps.kemps import GAME, HAND_SIZE, PREGAME, SIGNAL, Kemps
+from bluffjax.metrics.base import Counts, GameMetrics, rate
+from bluffjax.utils.typing import Array, BoolArray, FloatArray
 
 
 def mutual_information_bits(table: FloatArray) -> FloatArray:
@@ -141,32 +94,51 @@ def entropy_bits(counts: FloatArray) -> FloatArray:
     return jnp.where(total > 0, h, jnp.nan)
 
 
+HAND_RATES = (
+    "win_rate",
+    "loss_rate",
+    "no_score_rate",
+    "wrong_call_rate",
+    "four_rate",
+    "four_called_rate",
+    "game_steps",
+    "kemps_precision",
+    "kemps_rate_true",
+    "kemps_rate_false",
+    "pass_rate",
+    "four_break_rate",
+    "four_latency",
+)
+TEAM_RATES = (
+    "kemps_win_rate",
+    "stop_win_rate",
+    "four_caught_rate",
+    "stop_precision",
+    "stop_rate_true",
+    "stop_rate_false",
+)
+SIGNAL_RATES = ("signal_mi", "signal_info_share", "signal_entropy")
+
+
 class KempsCarry(NamedTuple):
-    # (num_teams,) the team held four of a kind at the start of some game
-    # step of this hand so far
-    team_had_four: BoolArray
-    # (num_agents,) first game step (Kemps.game_step_index) of this hand at
-    # which the player held four of a kind, -1 if it hasn't yet
-    first_four: IntArray
+    # (num_agents,) the player held four of a kind at the start of a step of this hand
+    had_four: BoolArray
 
 
 class Metrics(GameMetrics):
-    rate_names = (
-        "kemps_precision",
-        "stop_precision",
-        "interception_rate",
-        "quad_call_rate",
-        "signal_mi",
-        "pregame_entropy",
-        "kemps_latency",
-    )
     needs_probs = False
 
-    def init_carry(self) -> KempsCarry:
-        return KempsCarry(
-            team_had_four=jnp.zeros(self.env.num_teams, dtype=bool),
-            first_four=jnp.full(self.num_agents, -1, dtype=jnp.int32),
+    def __init__(self, env: Kemps) -> None:
+        super().__init__(env)
+        self.rate_names = (
+            HAND_RATES
+            + (TEAM_RATES if env.num_teams > 1 else ())
+            + (SIGNAL_RATES if env.comm_dim > 0 else ())
+            + (("pregame_entropy",) if env.num_pregame_steps > 0 else ())
         )
+
+    def init_carry(self) -> KempsCarry:
+        return KempsCarry(had_four=jnp.zeros(self.num_agents, dtype=bool))
 
     def step(
         self,
@@ -179,116 +151,116 @@ class Metrics(GameMetrics):
         info: dict,
         probs: FloatArray | None = None,
     ) -> tuple[KempsCarry, Counts]:
-        """info must hold "order", the step's player order (step_order)."""
-        if "order" not in info:
-            raise KeyError(
-                "Kemps metrics need info['order'], the player order of the step, "
-                "which env.step doesn't return: pass "
-                "dict(info, order=bluffjax.metrics.kemps.step_order(env, rng)) "
-                "with rng the key given to env.step"
-            )
         env = self.env
-        n, k = self.num_agents, env.num_teams
-        seats = jnp.arange(n)
-        team = env._team_id(seats)
-        partner = env._partner_idx(seats)
-        step_type = env.step_type(state.timestep)
+        n = self.num_agents
+        step_type = jnp.broadcast_to(env.step_type(state.timestep), (n,))
         is_game = step_type == GAME
-        # As the env reads the action: out-of-range actions are NOOP / no token.
-        game_action = jnp.where(
-            is_game & (action >= 0) & (action < env.num_game_actions),
-            action,
-            env.action_noop,
-        )
-        signal = action - env.signal_offset
-        is_signal = (step_type == SIGNAL) & (signal >= 0) & (signal < env.comm_dim)
+        # As the env reads the action: out of range is a pass / no symbol / no token.
+        legal = (action >= 0) & (action < env.signal_offset)
+        if env.num_teams == 1:
+            legal = legal & (action != env.action_stop)
+        game_action = jnp.where(is_game & legal, action, env.action_pass)
+        symbol = action - env.signal_offset
+        is_symbol = (step_type == SIGNAL) & (symbol >= 0) & (symbol < env.comm_dim)
         token = action - env.pregame_offset
         is_token = (step_type == PREGAME) & (token >= 0) & (token < env.pregame_vocab)
 
-        has_four = holds_four(env, state)
-        team_has_four = has_four[:k] | has_four[k:]
-
-        # Every declaration, judged on the hands at the start of the step.
+        has_four = (state.hand_counts >= HAND_SIZE).any(axis=1)
+        opponent_four = (has_four[None, :] & (env.team[None, :] != env.team[:, None])).any(axis=1)
+        kemps_claim = has_four if env.call_about == "self" else has_four[env.partner]
         is_kemps = game_action == env.action_kemps
-        is_stop = game_action > env.action_kemps
-        accused = env._team_id(seats + game_action - env.action_kemps)  # STOP only
-        kemps_right = is_kemps & has_four[partner]
-        stop_right = is_stop & team_has_four[accused]
+        is_stop = game_action == env.action_stop
+        had_four = carry.had_four | has_four
+        team_had_four = had_four | had_four[env.partner]
+        first_four = has_four & ~carry.had_four
 
-        # The declaration that counts and ends the hand: the first declarer
-        # in the step's order, as in Kemps._declaration_rewards.
+        # The counting call: the first declarer's in the step's player order.
         order = info["order"]
-        is_declare = is_kemps | is_stop
-        caller = order[jnp.argmax(is_declare[order])]
-        called = done & is_declare.any()
-        ends_kemps_right = called & kemps_right[caller]
-        ends_stop_right = called & stop_right[caller]
+        is_call = is_kemps | is_stop
+        caller = order[jnp.argmax(is_call[order])]
+        own_call = is_call.any() & (env.team == env.team[caller])
+        counting_kemps = game_action[caller] == env.action_kemps
+        ended = jnp.broadcast_to(done, (n,))
 
-        game_step = env.game_step_index(state.timestep)
-        team_had_four = carry.team_had_four | (is_game & team_has_four)
-        first_four = jnp.where(
-            (carry.first_four < 0) & has_four & is_game, game_step, carry.first_four
-        )
-        latency = game_step - first_four[partner[caller]]
-
-        own_had_four = team_had_four[team]
-        signal_one_hot = is_signal[:, None] * jax.nn.one_hot(
-            signal, env.comm_dim, dtype=jnp.float32
-        )
-        quad_one_hot = jax.nn.one_hot(has_four.astype(jnp.int32), 2, dtype=jnp.float32)
-        signal_quad = signal_one_hot[:, :, None] * quad_one_hot[:, None, :]
         counts = {
-            "kemps_calls": is_kemps.astype(jnp.float32),
-            "kemps_right": kemps_right.astype(jnp.float32),
-            "stop_calls": is_stop.astype(jnp.float32),
-            "stop_right": stop_right.astype(jnp.float32),
-            # teams other than the player's that held four of a kind this hand
-            "opponent_quad_hands": jnp.where(
-                done, team_had_four.sum() - own_had_four, 0
-            ).astype(jnp.float32),
-            "intercepted": (ends_stop_right & (team != accused[caller])).astype(
-                jnp.float32
-            ),
-            "own_quad_hands": (done & own_had_four).astype(jnp.float32),
-            "quad_called": (ends_kemps_right & (team == team[caller])).astype(
-                jnp.float32
-            ),
-            "signal_quad": signal_quad,
-            "pregame_tokens": is_token[:, None]
-            * jax.nn.one_hot(token, env.pregame_vocab, dtype=jnp.float32),
-            "latency_sum": credit(n, caller, jnp.where(ends_kemps_right, latency, 0)),
-            "quads_called": credit(n, caller, ends_kemps_right),
+            "hands": ended,
+            "wins": ended & (reward > 0),
+            "losses": ended & (reward < 0),
+            "kemps_wins": own_call & counting_kemps & (reward > 0),
+            "stop_wins": own_call & ~counting_kemps & (reward > 0),
+            "wrong_calls": own_call & (reward < 0),
+            "caught": is_call.any() & ~own_call & ~counting_kemps & (reward < 0),
+            "four_hands": ended & team_had_four,
+            "game_steps": is_game,
+            "kemps_calls": is_kemps,
+            "kemps_true": is_kemps & kemps_claim,
+            "kemps_false": is_kemps & ~kemps_claim,
+            "kemps_true_steps": is_game & kemps_claim,
+            "kemps_false_steps": is_game & ~kemps_claim,
+            "stop_calls": is_stop,
+            "stop_true": is_stop & opponent_four,
+            "stop_false": is_stop & ~opponent_four,
+            "stop_true_steps": is_game & opponent_four,
+            "stop_false_steps": is_game & ~opponent_four,
+            "passes": is_game & (game_action == env.action_pass),
+            "four_steps": is_game & has_four,
+            "four_breaks": (game_action < env.num_swaps) & has_four,
+            "fours": first_four,
+            "four_latency_sum": first_four * env.game_step_index(state.timestep),
         }
-        carry = KempsCarry(
-            team_had_four=jnp.where(done, False, team_had_four),
-            first_four=jnp.where(done, -1, first_four),
+        counts = {name: value.astype(jnp.float32) for name, value in counts.items()}
+        counts["signal_four"] = (
+            is_symbol[:, None, None]
+            * jax.nn.one_hot(symbol, env.comm_dim, dtype=jnp.float32)[:, :, None]
+            * jax.nn.one_hot(has_four.astype(jnp.int32), 2, dtype=jnp.float32)[:, None, :]
         )
-        return carry, counts
+        counts["tokens"] = is_token[:, None] * jax.nn.one_hot(
+            token, env.pregame_vocab, dtype=jnp.float32
+        )
+        return KempsCarry(had_four=jnp.where(done, False, had_four)), counts
 
     def summarize(self, totals: Counts) -> dict[str, FloatArray]:
-        table = totals["signal_quad"]
-        tokens = totals["pregame_tokens"]
+        env = self.env
+        hands = totals["hands"]
         out = {
-            "kemps_precision": rate(totals["kemps_right"], totals["kemps_calls"]),
+            "win_rate": rate(totals["wins"], hands),
+            "loss_rate": rate(totals["losses"], hands),
+            "no_score_rate": rate(hands - totals["wins"] - totals["losses"], hands),
+            "wrong_call_rate": rate(totals["wrong_calls"], hands),
+            "four_rate": rate(totals["four_hands"], hands),
+            "four_called_rate": rate(totals["kemps_wins"], totals["four_hands"]),
+            "game_steps": rate(totals["game_steps"], hands),
+            "n_player_hands": hands,
+            "kemps_precision": rate(totals["kemps_true"], totals["kemps_calls"]),
             "n_kemps_calls": totals["kemps_calls"],
-            "stop_precision": rate(totals["stop_right"], totals["stop_calls"]),
-            "n_stop_calls": totals["stop_calls"],
-            "interception_rate": rate(
-                totals["intercepted"], totals["opponent_quad_hands"]
-            ),
-            "n_opponent_quad_hands": totals["opponent_quad_hands"],
-            "quad_call_rate": rate(totals["quad_called"], totals["own_quad_hands"]),
-            "n_own_quad_hands": totals["own_quad_hands"],
-            "signal_mi": mutual_information_bits(table),
-            "n_signals": table.sum(),
-            "pregame_entropy": entropy_bits(tokens),
-            "n_pregame_tokens": tokens.sum(),
-            "kemps_latency": rate(totals["latency_sum"], totals["quads_called"]),
-            "n_quads_called": totals["quads_called"],
+            "kemps_rate_true": rate(totals["kemps_true"], totals["kemps_true_steps"]),
+            "n_kemps_true_steps": totals["kemps_true_steps"],
+            "kemps_rate_false": rate(totals["kemps_false"], totals["kemps_false_steps"]),
+            "pass_rate": rate(totals["passes"], totals["game_steps"]),
+            "four_break_rate": rate(totals["four_breaks"], totals["four_steps"]),
+            "n_four_steps": totals["four_steps"],
+            "four_latency": rate(totals["four_latency_sum"], totals["fours"]),
+            "n_fours": totals["fours"],
         }
-        for s in range(self.env.comm_dim):
-            for q in range(2):
-                out[f"n_signal_{s}_quad_{q}"] = table[s, q]
-        for m in range(self.env.pregame_vocab):
-            out[f"n_pregame_token_{m}"] = tokens[m]
+        if env.num_teams > 1:
+            out["kemps_win_rate"] = rate(totals["kemps_wins"], hands)
+            out["stop_win_rate"] = rate(totals["stop_wins"], hands)
+            out["four_caught_rate"] = rate(totals["caught"], totals["four_hands"])
+            out["stop_precision"] = rate(totals["stop_true"], totals["stop_calls"])
+            out["n_stop_calls"] = totals["stop_calls"]
+            out["stop_rate_true"] = rate(totals["stop_true"], totals["stop_true_steps"])
+            out["stop_rate_false"] = rate(totals["stop_false"], totals["stop_false_steps"])
+        if env.comm_dim > 0:
+            table = totals["signal_four"]
+            mi = mutual_information_bits(table)
+            out["signal_mi"] = mi
+            out["signal_info_share"] = rate(mi, entropy_bits(table.sum(axis=0)))
+            out["signal_entropy"] = entropy_bits(table.sum(axis=1))
+            out["n_signals"] = table.sum()
+            for symbol in range(env.comm_dim):
+                for four in range(2):
+                    out[f"n_signal_{symbol}_four_{four}"] = table[symbol, four]
+        if env.num_pregame_steps > 0:
+            out["pregame_entropy"] = entropy_bits(totals["tokens"])
+            out["n_pregame_tokens"] = totals["tokens"].sum()
         return out

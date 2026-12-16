@@ -250,7 +250,7 @@ RUNS = {
     "seven_card_stud": ("seven_card_stud", {}),
     "werewolf": ("werewolf", {"env_kwargs.num_agents": 5}),
     "goofspiel": ("goofspiel", {}),
-    "kemps": ("kemps", {"env_kwargs.max_game_steps": 2}),
+    "kemps": ("kemps", {}),
 }
 RUN_PAIRS = [(g, a) for g in RUNS for a in ("ppo", "pqn")]
 # The denominator (logged as n_<name>) of every rate of a game.
@@ -333,9 +333,7 @@ def _metric_keys(game: str, env) -> set[str]:
     action = jnp.argmax(mask, axis=-1)
     next_state, _, reward, _, done, info = env.step(KEY, state, action)
     if game == "kemps":
-        from bluffjax.metrics.kemps import step_order
-
-        info = {**info, "order": step_order(env, KEY)}
+        info = {**info, "order": env.step_order(KEY)}
     probs = mask / mask.sum(-1, keepdims=True)
     if probs.ndim == 1:
         probs = jnp.broadcast_to(probs, (env.num_agents,) + probs.shape)

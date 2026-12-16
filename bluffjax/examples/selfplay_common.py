@@ -97,7 +97,6 @@ from bluffjax.examples.run_utils import (
 from bluffjax.metrics import GameMetrics, make_metrics, masked_totals, prefixed, rate
 from bluffjax.metrics import kuhn_poker as kuhn_metrics
 from bluffjax.metrics import leduc_holdem as leduc_metrics
-from bluffjax.metrics.kemps import step_order
 from bluffjax.utils.game_utils import goofspiel_exploitability as GE
 from bluffjax.utils.game_utils import kuhn_exploitability as KE
 from bluffjax.utils.game_utils import leduc_exploitability as LE
@@ -296,12 +295,14 @@ def bluff_game(config: dict) -> Game:
 
 
 def kemps_game(config: dict) -> Game:
-    """Kemps (simultaneous moves): the learner plays both partners of one
-    team against random in the other team(s), the team rotating over the
-    games (eval_common.evaluate_kemps; the env pays both partners
-    their team's reward, and that is the learner's return); the
-    bluffjax/metrics/kemps.py metrics of every rollout, which need the
-    step's player order (metrics_info: metrics.kemps.step_order)."""
+    """Kemps (simultaneous moves), the rung of the curriculum that
+    config["env_kwargs"] choose: the learner plays both partners of one team
+    against random in the other team, the team rotating over the games
+    (eval_common.evaluate_kemps; the env pays both partners their team's
+    reward, and that is the learner's return; with one team there is no other
+    team, and they are the pair's own hands); the bluffjax/metrics/kemps.py
+    metrics of every rollout, which need the step's player order
+    (metrics_info: Kemps.step_order)."""
     env = make("kemps", **config["env_kwargs"])
 
     def vs_random(act, params, num_games, rng):
@@ -309,7 +310,7 @@ def kemps_game(config: dict) -> Game:
         return eval_metrics("vs_random", result)
 
     def metrics_info(key, info):
-        return {**info, "order": step_order(env, key)}
+        return {**info, "order": env.step_order(key)}
 
     return Game(
         env=env,
