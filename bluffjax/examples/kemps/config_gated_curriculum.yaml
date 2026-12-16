@@ -1,6 +1,7 @@
 # The Kemps curriculum as one self-play PPO run of one seed
 # (kemps_gated_curriculum_ppo.py): solo, pair, then the full game, each stage
-# left when the share of hands won in its training rollouts reaches its gate.
+# left when the share of hands won in its training rollouts reaches its gate
+# and started again when that takes too long.
 # The method's settings are those of config_curriculum.yaml (the frozen
 # tuning configuration but for vf_clip, the env, the budget, and lr and
 # ent_coef).
@@ -22,7 +23,9 @@ fc_dim_size: 256
 # A stage is left when game/win_rate of its training rollouts has been at
 # least its gate for gate_updates updates in a row (16 updates: 1.05e6 env
 # steps); the last stage has no gate. The scripted pair wins 0.82 of the
-# hands at the solo and at the pair rung. `config` holds the stage's own
+# hands at the solo and at the pair rung. A stage that has not passed its
+# gate after retry_after env steps starts again, with the network it was
+# entered with (a new one in the first stage). `config` holds the stage's own
 # settings:
 #   env_kwargs      the rung (merged into env_kwargs below)
 #   vf_clip         0.2 x the std of a player's return per hand under
@@ -35,6 +38,7 @@ gate_updates: 16
 stages:
   - name: solo  # one pair, KEMPS claims the caller's own four of a kind
     gate: 0.7
+    retry_after: 25000000
     config:
       env_kwargs: {num_teams: 1, call_about: self}
       vf_clip: 0.074
@@ -42,6 +46,7 @@ stages:
       ent_final_frac: 1.0
   - name: pair  # one pair, KEMPS claims the partner's four of a kind
     gate: 0.7
+    retry_after: 50000000
     config:
       env_kwargs: {num_teams: 1, call_about: partner}
       vf_clip: 0.074
