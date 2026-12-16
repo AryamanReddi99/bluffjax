@@ -21,10 +21,13 @@ fc_dim_size: 256
 
 # A stage is left when game/win_rate of its training rollouts has been at
 # least its gate for gate_updates updates in a row (16 updates: 1.05e6 env
-# steps); the last stage has no gate. The scripted pair wins every
-# hand at the solo and at the pair rung. `config` holds the stage's own
+# steps); the last stage has no gate. The solo and the pair stage are played
+# with a step limit of 15, the full game with the env's own: with 15 steps a
+# pair that only collects and waits is right in 0.62 of its calls and can win
+# 0.71 of the hands, one that tells its partner 0.97. Both gates are 0.95 of
+# what the scripted pair wins at that limit. `config` holds the stage's own
 # settings:
-#   env_kwargs      the rung (merged into env_kwargs below)
+#   env_kwargs      the rung and its step limit (merged into env_kwargs below)
 #   vf_clip         0.2 x the std of a player's return per hand under
 #                   uniformly random play: 0.37 with one team, 1.00 with two
 #   ent_coef, ent_final_frac  the entropy coefficient is ent_coef at the first
@@ -34,16 +37,16 @@ fc_dim_size: 256
 gate_updates: 16
 stages:
   - name: solo  # one pair, KEMPS claims the caller's own four of a kind
-    gate: 0.9
+    gate: 0.92
     config:
-      env_kwargs: {num_teams: 1, call_about: self}
+      env_kwargs: {num_teams: 1, call_about: self, step_limit: 15}
       vf_clip: 0.074
       ent_coef: 0.01
       ent_final_frac: 1.0
   - name: pair  # one pair, KEMPS claims the partner's four of a kind
-    gate: 0.9
+    gate: 0.92
     config:
-      env_kwargs: {num_teams: 1, call_about: partner}
+      env_kwargs: {num_teams: 1, call_about: partner, step_limit: 15}
       vf_clip: 0.074
       ent_coef: 0.01
       ent_final_frac: 1.0

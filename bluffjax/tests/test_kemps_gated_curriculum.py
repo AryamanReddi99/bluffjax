@@ -14,7 +14,8 @@ from bluffjax.examples.kemps import kemps_gated_curriculum_ppo as gated
 from bluffjax.examples.run_utils import read_results
 from bluffjax.utils.paths import register_resolvers
 
-ENVS, STEPS, UPDATES, GATE_UPDATES = 8, 16, 12, 3
+# 32 steps: longer than a hand of the solo and pair stages, so every update has finished hands
+ENVS, STEPS, UPDATES, GATE_UPDATES = 8, 32, 12, 3
 
 
 def _run(tmp_path, gates: tuple[float, float]) -> tuple[str, list[dict], list[dict]]:

@@ -101,6 +101,10 @@ can go on at another.
 | Pair | `num_teams=1, call_about="partner"` | Tell the partner with a public symbol, and call KEMPS on the partner's symbol. |
 | Full | `num_teams=2, call_about="partner"` | Win the race against another pair that reads the symbols and may call STOP KEMPS. |
 
+The curriculum (`bluffjax/examples/kemps/config_gated_curriculum.yaml`)
+plays the solo and the pair rung with a short step limit, at which a pair
+that waits wins far fewer hands than one that tells.
+
 With one team the opponents' part of the observation is all zeros and STOP
 KEMPS is never legal. `comm_dim=0` removes the channel: the control for
 whether a result needs the symbols.
