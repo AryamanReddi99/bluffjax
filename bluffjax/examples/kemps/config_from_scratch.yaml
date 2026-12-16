@@ -1,0 +1,19 @@
+# The from-scratch control of the Kemps curriculum: the run of
+# config_gated_curriculum.yaml without its solo and pair stages, so the whole
+# budget goes to self-play of the full game from a new network. Everything
+# else, the full stage's own settings included, is that config's.
+# python kemps_gated_curriculum_ppo.py --config-name config_from_scratch
+defaults:
+  - config_gated_curriculum
+  - _self_
+
+stages:
+  - name: full  # two pairs
+    gate: null
+    config:
+      env_kwargs: {num_teams: 2, call_about: partner}
+      vf_clip: 0.2
+      ent_coef: 0.01
+      ent_final_frac: 0.1
+
+job_type: kemps_from_scratch

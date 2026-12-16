@@ -118,7 +118,7 @@ class Kemps(ParallelEnv):
         comm_dim: int = 4,
         call_about: str = "partner",
         sweep_after: int = 3,
-        step_limit: int = 10,
+        step_limit: int = 100,
     ) -> None:
         if num_teams not in (1, MAX_TEAMS):
             raise ValueError(f"num_teams must be 1 or {MAX_TEAMS}, got {num_teams}")

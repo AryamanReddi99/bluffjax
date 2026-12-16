@@ -108,7 +108,8 @@ def play(config: dict, num_hands: int, seed: int, p_declare: float) -> dict[str,
 
 @pytest.mark.parametrize("config", CONFIGS, ids=lambda c: "-".join(f"{k}{v}" for k, v in c.items()) or "default")
 def test_matches_reference(config: dict) -> None:
-    seen = play(config, num_hands=30, seed=len(config) + 1, p_declare=0.03)
+    # a short limit, so that some hands end at it
+    seen = play({"step_limit": 10, **config}, num_hands=30, seed=len(config) + 1, p_declare=0.03)
     assert seen["steps"] > 200 and seen["sweeps"] > 30
     assert seen["declared"] > 0 and seen["limit"] > 0
 

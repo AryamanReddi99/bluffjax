@@ -21,8 +21,8 @@ fc_dim_size: 256
 
 # A stage is left when game/win_rate of its training rollouts has been at
 # least its gate for gate_updates updates in a row (16 updates: 1.05e6 env
-# steps); the last stage has no gate. The scripted pair wins 0.82 of the
-# hands at the solo and at the pair rung. `config` holds the stage's own
+# steps); the last stage has no gate. The scripted pair wins every
+# hand at the solo and at the pair rung. `config` holds the stage's own
 # settings:
 #   env_kwargs      the rung (merged into env_kwargs below)
 #   vf_clip         0.2 x the std of a player's return per hand under
@@ -34,14 +34,14 @@ fc_dim_size: 256
 gate_updates: 16
 stages:
   - name: solo  # one pair, KEMPS claims the caller's own four of a kind
-    gate: 0.7
+    gate: 0.9
     config:
       env_kwargs: {num_teams: 1, call_about: self}
       vf_clip: 0.074
       ent_coef: 0.01
       ent_final_frac: 1.0
   - name: pair  # one pair, KEMPS claims the partner's four of a kind
-    gate: 0.7
+    gate: 0.9
     config:
       env_kwargs: {num_teams: 1, call_about: partner}
       vf_clip: 0.074
@@ -70,7 +70,7 @@ env_kwargs:
   comm_dim: 4  # public symbols, one per signal step
   call_about: partner  # set per stage
   sweep_after: 3  # game steps on one centre before it is swept anyway
-  step_limit: 10  # game steps after which a hand without a call ends with no score
+  step_limit: 100  # game steps after which a hand without a call ends with no score
 
 # wandb
 project: bluffjax

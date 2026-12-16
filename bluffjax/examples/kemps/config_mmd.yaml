@@ -61,7 +61,7 @@ env_kwargs:
   comm_dim: 4  # public symbols, one per signal step; 0: no signal steps
   call_about: partner  # KEMPS claims the partner's four of a kind; self: the caller's
   sweep_after: 3  # game steps on one centre before it is swept anyway
-  step_limit: 10  # game steps after which a hand without a call ends with no score
+  step_limit: 100  # game steps after which a hand without a call ends with no score
 
 # wandb
 project: bluffjax

@@ -28,7 +28,7 @@ side was wrong loses. The hand ends the moment a call is resolved.
 
 ## Environment rules
 
-### Default configuration: `num_teams=2`, `num_ranks=8`, `num_pregame_steps=1`, `pregame_vocab=4`, `comm_dim=4`, `call_about="partner"`, `sweep_after=3`, `step_limit=10`.
+### Default configuration: `num_teams=2`, `num_ranks=8`, `num_pregame_steps=1`, `pregame_vocab=4`, `comm_dim=4`, `call_about="partner"`, `sweep_after=3`, `step_limit=100`.
 
 - **Players**: `num_teams` teams of two partners, one or two. With two teams
   partners sit opposite each other: seat `i`'s partner is seat `i + 2` (mod
@@ -76,17 +76,18 @@ side was wrong loses. The hand ends the moment a call is resolved.
   the stock never runs out.
 - **End**: a declaration, or `step_limit` game steps without one (no score).
   A hand always ends by itself: it is never cut off, `done` and `absorbing`
-  coincide. The horizon is `num_pregame_steps + 2 * step_limit` env steps (21
+  coincide. The horizon is `num_pregame_steps + 2 * step_limit` env steps (201
   by default; `num_pregame_steps + step_limit` without a signal channel).
 
-Why the cards come back and the limit is short and hidden: the limit stands
-in for a race. With one deal of the stock, or with the steps left in the
-observation, partners can work out from the cards that are gone or from the
-timing of each other's passes when both hold four of a kind, and win without
-signalling; with a long limit both partners simply finish their hands. At the
-default limit a pair of greedy collectors holds a four of a kind in 82% of
-hands and two in 31%, and a player holding one finds its partner holding one
-too 37% of the time, so a call on the partner's hand has to be told.
+Why the cards come back and the limit is hidden: with one deal of the stock,
+or with the steps left in the observation, partners can work out from the
+cards that are gone or from the timing of each other's passes when both hold
+four of a kind, and win without signalling. The limit is long and only bounds
+a hand. What presses a team is the other team, which may complete a hand or
+call STOP KEMPS first. A pair alone is not pressed: greedy collectors hold a
+four of a kind in 82% of a pair's hands after 10 game steps, and both
+partners hold one in 99.7% after 40, so a pair that waits can call without
+being told.
 
 ## The curriculum's rungs
 

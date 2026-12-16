@@ -7,7 +7,7 @@ rule is a few lines that can be read against the spec. Plain Python + numpy only
 Interface
 ---------
 env = KempsReference(num_teams=2, num_ranks=8, num_pregame_steps=1, pregame_vocab=4, comm_dim=4,
-                     call_about="partner", sweep_after=3, step_limit=10)
+                     call_about="partner", sweep_after=3, step_limit=100)
 env.reset_from_deal(deal)               # deal: dict, see below
 env.legal_actions()                     # bool (num_agents, num_actions); all False once the hand is done
 env.observation()                       # float32 (num_agents, obs_dim), each row relative to its observer
@@ -154,7 +154,7 @@ class KempsReference:
         comm_dim: int = 4,
         call_about: str = "partner",
         sweep_after: int = 3,
-        step_limit: int = 10,
+        step_limit: int = 100,
     ) -> None:
         assert num_teams in (1, 2)
         assert call_about in ("partner", "self")

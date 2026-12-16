@@ -114,12 +114,12 @@ def random_play(env: Kemps, num_envs: int, num_steps: int, seed: int, call_prob:
 
 
 def test_sizes():
-    assert (FULL.num_agents, FULL.num_actions, FULL.obs_dim, FULL.horizon) == (4, 27, 94, 21)
+    assert (FULL.num_agents, FULL.num_actions, FULL.obs_dim, FULL.horizon) == (4, 27, 94, 201)
     # the same network plays every rung: one team changes neither size
     for env in (SOLO, PAIR):
-        assert (env.num_agents, env.num_actions, env.obs_dim, env.horizon) == (2, 27, 94, 21)
+        assert (env.num_agents, env.num_actions, env.obs_dim, env.horizon) == (2, 27, 94, 201)
     # without a signal channel there are no signal steps and no symbols
-    assert (COLLECT.num_actions, COLLECT.obs_dim, COLLECT.horizon) == (23, 78, 11)
+    assert (COLLECT.num_actions, COLLECT.obs_dim, COLLECT.horizon) == (23, 78, 101)
     with pytest.raises(ValueError):
         Kemps(num_teams=3)
     with pytest.raises(ValueError):
@@ -582,7 +582,7 @@ def test_scripted_pair_wins_every_hand_with_four_of_a_kind(env):
     rates = play_metrics(env, players, 256, 10 * env.horizon, jax.random.PRNGKey(3), None)
     assert rates["wrong_call_rate"] == 0 and rates["kemps_precision"] == 1
     assert rates["four_called_rate"] == 1 and rates["four_break_rate"] == 0
-    assert 0.7 < rates["win_rate"] < 0.95
+    assert rates["win_rate"] > 0.99
     assert rates["win_rate"] + rates["no_score_rate"] == pytest.approx(1)
     assert rates["signal_info_share"] == pytest.approx(1 if env is PAIR else 0, abs=1e-5)
     assert rates["pregame_entropy"] > 1.9  # uniform over four tokens

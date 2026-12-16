@@ -71,3 +71,14 @@ def test_a_gate_not_passed_ends_the_run_in_its_stage(tmp_path):
     assert stages[-1]["env_steps"] == ENVS * STEPS * UPDATES
     assert [row["curriculum/stage"] for row in rows] == [1] * GATE_UPDATES + [2] * (UPDATES - GATE_UPDATES)
     assert not os.path.exists(os.path.join(run_dir, "3_full"))
+
+
+def test_the_from_scratch_control_is_the_last_stage_alone():
+    """config_from_scratch.yaml changes the stages and the job type only, and
+    its one stage is the curriculum's last."""
+    folder = os.path.dirname(gated.__file__)
+    curriculum = OmegaConf.load(os.path.join(folder, "config_gated_curriculum.yaml"))
+    control = OmegaConf.load(os.path.join(folder, "config_from_scratch.yaml"))
+    assert set(control) == {"defaults", "stages", "job_type"}
+    assert list(control["defaults"]) == ["config_gated_curriculum", "_self_"]
+    assert control["stages"] == curriculum["stages"][-1:]
