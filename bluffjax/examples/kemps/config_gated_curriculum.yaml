@@ -1,0 +1,88 @@
+# The Kemps curriculum as one self-play PPO run of one seed
+# (kemps_gated_curriculum_ppo.py): solo, pair, then the full game, each stage
+# left when the share of hands won in its training rollouts reaches its gate.
+# The method's settings are those of config_curriculum.yaml (the frozen
+# tuning configuration but for vf_clip, the env, the budget, and lr and
+# ent_coef).
+num_timesteps: 1000000000.0  # env steps of the whole run, all stages together
+num_envs: 1024
+num_steps_per_env_per_update: 64
+num_epochs: 4
+num_minibatches: 4
+
+lr: 0.003
+lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over the gradient steps of the whole run
+gamma: 0.96
+gae_lambda: 0.9875
+clip_eps: 0.1
+vf_coef: 0.5
+max_grad_norm: 0.25
+fc_dim_size: 256
+
+# A stage is left when game/win_rate of its training rollouts has been at
+# least its gate for gate_updates updates in a row (16 updates: 1.05e6 env
+# steps); the last stage has no gate. The scripted pair wins 0.82 of the
+# hands at the solo and at the pair rung. `config` holds the stage's own
+# settings:
+#   env_kwargs      the rung (merged into env_kwargs below)
+#   vf_clip         0.2 x the std of a player's return per hand under
+#                   uniformly random play: 0.37 with one team, 1.00 with two
+#   ent_coef, ent_final_frac  the entropy coefficient is ent_coef at the first
+#                   gradient step of the run and decays linearly to ent_coef *
+#                   ent_final_frac at its last (1.0: constant), whenever the
+#                   stage is entered
+gate_updates: 16
+stages:
+  - name: solo  # one pair, KEMPS claims the caller's own four of a kind
+    gate: 0.7
+    config:
+      env_kwargs: {num_teams: 1, call_about: self}
+      vf_clip: 0.074
+      ent_coef: 0.01
+      ent_final_frac: 1.0
+  - name: pair  # one pair, KEMPS claims the partner's four of a kind
+    gate: 0.7
+    config:
+      env_kwargs: {num_teams: 1, call_about: partner}
+      vf_clip: 0.074
+      ent_coef: 0.01
+      ent_final_frac: 1.0
+  - name: full  # two pairs
+    gate: null
+    config:
+      env_kwargs: {num_teams: 2, call_about: partner}
+      vf_clip: 0.2
+      ent_coef: 0.01
+      ent_final_frac: 0.1
+
+# No evaluation against random play during training: the game/ metrics of
+# the self-play rollouts (bluffjax/metrics/kemps.py) and
+# kemps_curriculum_eval.py are the evaluation.
+compare: false
+
+env_name: kemps
+seed: 0
+env_kwargs:
+  num_teams: 1  # set per stage
+  num_ranks: 8  # 32 cards: four each, four in the centre, the rest the stock
+  num_pregame_steps: 1  # tokens only the partner sees, before the deal
+  pregame_vocab: 4
+  comm_dim: 4  # public symbols, one per signal step
+  call_about: partner  # set per stage
+  sweep_after: 3  # game steps on one centre before it is swept anyway
+  step_limit: 10  # game steps after which a hand without a call ends with no score
+
+# wandb
+project: bluffjax
+job_type: kemps_gated_curriculum
+wandb: false
+
+# run directory {save_dir}/{job_type}_{timestamp}/, see kemps_gated_curriculum_ppo.py
+save_dir: ${repo_root:}/checkpoints/kemps
+
+# Hydra configs and logs go to outputs/ at the repo root
+hydra:
+  run:
+    dir: ${repo_root:}/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ${repo_root:}/outputs/multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}

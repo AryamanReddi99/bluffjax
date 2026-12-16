@@ -1217,24 +1217,25 @@ def _zeros_like_shapes(fn):
     return lambda: jax.tree_util.tree_map(lambda s: jnp.zeros(s.shape, s.dtype), shapes)
 
 
-def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callable:
-    """train(rng, instance, swept, tables, num_updates=None) -> RunnerState of
-    one instance: swept holds its swept hyperparameters (swept_hparams),
-    tables the exact evaluation's (game.exact.tables, or None). num_updates
-    (default all num_update_steps) stops the same run early."""
+def make_start(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callable:
+    """start(rng, instance, swept, tables) -> (RunnerState, update) of one
+    instance before its first update: swept holds its swept hyperparameters
+    (swept_hparams), tables the exact evaluation's (game.exact.tables, or
+    None). update(RunnerState) -> (RunnerState, metrics) is one update: a
+    rollout, the algorithm's update, the evaluations that are due and the
+    logging of the metrics it returns."""
     env = game.env
     parallel = algo.parallel
     num_envs = config["num_envs"]
     num_steps = config["num_steps_per_env_per_update"]
-    num_updates_total = config["num_update_steps"]
-    num_half = half_update_steps(num_updates_total)
+    num_half = half_update_steps(config["num_update_steps"])
     gm = game.step_metrics
     exact = game.exact
 
     def logging_callback(instance, metrics, exact_tables) -> None:
         log_update(logs, config, exact, algo, int(instance), metrics, exact_tables)
 
-    def train(rng, instance, swept, tables, num_updates: int | None = None):
+    def start(rng, instance, swept, tables):
         h = HParams(config, swept)
         rng, rng_reset, rng_init = jax.random.split(rng, 3)
         state, obs = jax.vmap(env.reset)(jax.random.split(rng_reset, num_envs))
@@ -1296,7 +1297,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
             )
             return rs, transition
 
-        def update_step(rs: RunnerState, unused):
+        def update(rs: RunnerState):
             rs, tr = lax.scan(env_step, rs, None, num_steps)
             rng, rng_update = jax.random.split(rs.rng)
             rollout = Rollout(
@@ -1393,7 +1394,7 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
                 train_state=train_state, extra=extra, half=half,
                 update_step=u + 1, rng=rng,
             )
-            return rs, None
+            return rs, metric
 
         init = RunnerState(
             train_state=train_state,
@@ -1412,9 +1413,22 @@ def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callabl
             update_step=jnp.array(0, jnp.int32),
             rng=rng,
         )
+        return init, update
+
+    return start
+
+
+def make_train(config: dict, game: Game, algo: Algorithm, logs: Logs) -> Callable:
+    """train(rng, instance, swept, tables, num_updates=None) -> RunnerState of
+    one instance (make_start) after num_updates updates (default all
+    num_update_steps; fewer stop the same run early)."""
+    start = make_start(config, game, algo, logs)
+
+    def train(rng, instance, swept, tables, num_updates: int | None = None):
+        init, update = start(rng, instance, swept, tables)
         final, _ = lax.scan(
-            update_step, init, None,
-            num_updates_total if num_updates is None else num_updates,
+            lambda rs, unused: (update(rs)[0], None), init, None,
+            config["num_update_steps"] if num_updates is None else num_updates,
         )
         return final
 
