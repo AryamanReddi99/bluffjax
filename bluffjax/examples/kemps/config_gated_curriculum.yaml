@@ -65,6 +65,7 @@ compare: false
 
 env_name: kemps
 seed: 0
+num_seeds: 1  # a run trains one seed; its stage and final/ directories are run directories of one seed
 env_kwargs:
   num_teams: 1  # set per stage
   num_ranks: 8  # 32 cards: four each, four in the centre, the rest the stock
@@ -77,7 +78,7 @@ env_kwargs:
 
 # wandb
 project: bluffjax
-job_type: kemps_gated_curriculum
+job_type: kemps_curriculum_ppo  # read as a PPO run (run_utils.job_method)
 wandb: false
 
 # run directory {save_dir}/{job_type}_{timestamp}/, see kemps_gated_curriculum_ppo.py

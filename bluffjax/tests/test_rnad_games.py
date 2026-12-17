@@ -580,8 +580,9 @@ def test_rnad_checkpoint_as_frozen_policy(game, tmp_path):
     softmax policy over the legal actions."""
     run_dir, config = tiny_run(game, tmp_path)
     env = GAMES[game][1].make_game(config).env
+    env_id = {"kuhn": "kuhn_poker", "goofspiel": "goofspiel"}[game]
     frozen = EC.load_frozen(
-        {"method": "rnad", "run_dir": run_dir, "stage": "half", "seed_index": 0}, env
+        {"method": "rnad", "run_dir": run_dir, "stage": "half", "seed_index": 0}, env, env_id
     )
     network = rc.RNaDNetwork(env.num_actions, tuple(config["policy_network_layers"]))
     params = load_params(

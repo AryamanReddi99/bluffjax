@@ -16,8 +16,8 @@ Checked here:
   method (random-initialised networks in fake run directories, loaded by
   the adapters) agree with the exact expectations within sampling noise
   (pairs without noise exactly); the output files;
-- the adapters' checks of the runs, policy kinds, the Heuristic's sampled
-  table, the seed bootstrap and the pairs of a cell.
+- the adapters' checks of the runs, a manifest's variants, policy kinds, the
+  Heuristic's sampled table, the seed bootstrap and the pairs of a cell.
 """
 
 import json
@@ -317,6 +317,23 @@ def test_runs_are_checked(tmp_path):
     assert len(bank.acts) == 3
     np.testing.assert_array_equal(refs[:, 0], [0] * 6 + [1, 2])
     np.testing.assert_array_equal(refs[:, 1], [0, 1, 2, 3, 4, 5, 0, 0])
+    # a variant: runs of a method under a name of its own, after the methods
+    other = write_fake_run(root, game, "PPO", seed=5)
+    variant = {"Curriculum-PPO": {"method": "PPO", "runs": [other]}}
+    parts = E.load_participants(manifest({"PPO": [run]}, variants=variant), env, "full")
+    assert [(p.name, len(p.policies)) for p in parts] == [
+        ("PPO", 2), ("Curriculum-PPO", 2), ("Heuristic", 1), ("Random", 1)
+    ]
+    assert parts[1].checkpoints == [{"run_dir": other, "seed_index": i} for i in range(2)]
+    with pytest.raises(ValueError, match="name of another participant"):
+        E.load_participants(manifest({}, variants={"Random": variant["Curriculum-PPO"]}), env,
+                            "full")
+    with pytest.raises(ValueError, match="unknown method"):
+        E.load_participants(manifest({}, variants={"X": {"method": "CFR", "runs": [other]}}),
+                            env, "full")
+    with pytest.raises(ValueError, match="not a Curriculum-PPO run"):
+        E.load_participants(manifest({}, variants={"Curriculum-PPO": {"method": "PPO",
+                                                                      "runs": [mmd]}}), env, "full")
 
 
 def test_heuristic_table_is_estimated():

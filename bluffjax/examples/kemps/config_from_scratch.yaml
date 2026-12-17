@@ -16,4 +16,4 @@ stages:
       ent_coef: 0.01
       ent_final_frac: 0.1
 
-job_type: kemps_from_scratch
+job_type: kemps_from_scratch_ppo

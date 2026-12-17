@@ -18,10 +18,13 @@ stage (env_kwargs, vf_clip, ent_coef, ...).
 Run directory {save_dir}/{job_type}_{timestamp}/: config.yaml; results.jsonl,
 the metrics of every update (selfplay_common.log_update) with
 curriculum/stage, the stage's position; stages.json, for every stage reached
-its name, whether its gate was passed, and the env steps when it ended; and
+its name, whether its gate was passed, and the env steps when it ended;
 {position}_{name}/ per stage reached, a run directory of the stage's own
 config with the network at the end of the stage (full/policy_0.msgpack), as
-kemps_curriculum_eval.py and the head to head read them.
+kemps_curriculum_eval.py reads them; and final/, a run directory of the last
+stage's config (the full game) with the network at the end of the run,
+whatever stage the seed reached: the run's result, read as a PPO run by the
+head to head (a variant of PPO in its manifest) and the exploiter.
 """
 
 import json
@@ -141,6 +144,11 @@ def train(config: dict) -> str:
             json.dump(reached, f, indent=1)
         if not (passed or last):
             break
+    final_dir = os.path.join(run_dir, "final")
+    os.makedirs(final_dir)
+    final_config = OmegaConf.create(stage_config(config, stages[-1]))
+    OmegaConf.save(final_config, os.path.join(final_dir, "config.yaml"))
+    save_params(final_dir, "full", "policy", learner.params, 0)
     wandb_run.finish()
     print("Finished.")
     return run_dir

@@ -16,9 +16,14 @@ a method's checkpoints are seed indices 0..num_seeds-1 of each of its run
 directories in turn (seeds of one method may come from several runs). Every
 run's config.yaml must have the manifest's game as env_name, its env_kwargs,
 a job_type of the method's job (participants.Method.job; run_utils.job_method)
-and no sweep. Participants, in this order: the methods of the manifest (METHODS
-order), Heuristic and Random (one checkpoint each). For every stage (half,
-full) the evaluation writes OUT_DIR/{game}_{stage}.json, .md and .npz.
+and no sweep. The manifest may also give
+     "variants": {"Curriculum-PPO": {"method": "PPO", "runs": [run_dir, ...]}}
+further participants under names of their own: runs of a method (its job,
+its checkpoints, its adapter) trained another way. Participants, in this
+order: the methods of the manifest (METHODS order), its variants (the
+manifest's order), Heuristic and Random (one checkpoint each). For every
+stage (half, full) the evaluation writes OUT_DIR/{game}_{stage}.json, .md
+and .npz.
 
 Protocol. A cell (row A, column B) has every checkpoint pair (i of A, j of
 B), and on the diagonal i != j when A has several checkpoints. Each pair
@@ -123,6 +128,7 @@ from bluffjax.examples.head_to_head import exact as X
 from bluffjax.examples.head_to_head.participants import (
     METHODS,
     RANDOM,
+    Method,
     Policy,
     heuristic,
 )
@@ -211,7 +217,7 @@ GAMES: dict[str, GameSpec] = {
 
 
 class Participant(NamedTuple):
-    name: str  # a METHODS name, "Heuristic" or "Random"
+    name: str  # a METHODS name, a variant's name, "Heuristic" or "Random"
     checkpoints: list[dict]  # {run_dir, seed_index}; [{}] for the fixed ones
     policies: list[Policy]
 
@@ -222,34 +228,52 @@ def _run_config(run_dir: str) -> dict:
     )
 
 
+def _load_runs(name: str, method: Method, run_dirs: list[str], manifest: dict, env,
+               stage: str) -> Participant:
+    """The participant `name`: the checkpoints of `method` in run_dirs at one stage."""
+    game, env_kwargs = manifest["game"], manifest.get("env_kwargs", {})
+    checkpoints, policies = [], []
+    for run_dir in run_dirs:
+        config = _run_config(run_dir)
+        if config["env_name"] != game or config.get("env_kwargs", {}) != env_kwargs:
+            raise ValueError(
+                f"{run_dir}: env {config['env_name']} {config.get('env_kwargs')} is not "
+                f"the manifest's {game} {env_kwargs}"
+            )
+        if job_method(config["job_type"]) != method.job:
+            raise ValueError(f"{run_dir}: job_type {config['job_type']} is not a {name} run")
+        if config.get("sweep"):
+            raise ValueError(f"{run_dir} is a sweep; give runs of one setting")
+        for i in range(int(config["num_seeds"])):
+            checkpoints.append({"run_dir": run_dir, "seed_index": i})
+            policies.append(method.load(run_dir, config, env, stage, i))
+    return Participant(name, checkpoints, policies)
+
+
 def load_participants(manifest: dict, env, stage: str) -> list[Participant]:
     """The participants of the manifest at one stage, in table order."""
-    game, env_kwargs = manifest["game"], manifest.get("env_kwargs", {})
-    unknown = set(manifest.get("runs", {})) - set(METHODS)
+    runs, variants = manifest.get("runs", {}), manifest.get("variants", {})
+    unknown = set(runs) - set(METHODS)
     if unknown:
         raise ValueError(f"unknown methods {sorted(unknown)}; known: {list(METHODS)}")
-    out = []
-    for name, method in METHODS.items():
-        run_dirs = manifest.get("runs", {}).get(name)
-        if not run_dirs:
-            continue
-        checkpoints, policies = [], []
-        for run_dir in run_dirs:
-            config = _run_config(run_dir)
-            if config["env_name"] != game or config.get("env_kwargs", {}) != env_kwargs:
-                raise ValueError(
-                    f"{run_dir}: env {config['env_name']} {config.get('env_kwargs')} is not "
-                    f"the manifest's {game} {env_kwargs}"
-                )
-            if job_method(config["job_type"]) != method.job:
-                raise ValueError(f"{run_dir}: job_type {config['job_type']} is not a {name} run")
-            if config.get("sweep"):
-                raise ValueError(f"{run_dir} is a sweep; give runs of one setting")
-            for i in range(int(config["num_seeds"])):
-                checkpoints.append({"run_dir": run_dir, "seed_index": i})
-                policies.append(method.load(run_dir, config, env, stage, i))
-        out.append(Participant(name, checkpoints, policies))
-    out.append(Participant("Heuristic", [{}], [heuristic(GAMES[game].env_id, env)]))
+    taken = set(METHODS) | {"Heuristic", "Random"}
+    for name, variant in variants.items():
+        if name in taken:
+            raise ValueError(f"variant {name!r} has the name of another participant")
+        if variant["method"] not in METHODS:
+            raise ValueError(
+                f"variant {name!r}: unknown method {variant['method']!r}; known: {list(METHODS)}"
+            )
+    out = [
+        _load_runs(name, method, runs[name], manifest, env, stage)
+        for name, method in METHODS.items()
+        if runs.get(name)
+    ]
+    out += [
+        _load_runs(name, METHODS[variant["method"]], variant["runs"], manifest, env, stage)
+        for name, variant in variants.items()
+    ]
+    out.append(Participant("Heuristic", [{}], [heuristic(GAMES[manifest["game"]].env_id, env)]))
     out.append(Participant("Random", [{}], [RANDOM]))
     return out
 

@@ -1,6 +1,7 @@
 """The gated Kemps curriculum (examples/kemps/kemps_gated_curriculum_ppo.py):
 a run moves from stage to stage when a gate is passed, stays in a stage whose
-gate it does not pass, and carries the learner and the schedules over."""
+gate it does not pass, carries the learner and the schedules over, and
+leaves its last network as a PPO run of the full game (final/)."""
 
 import json
 import os
@@ -11,7 +12,7 @@ from omegaconf import OmegaConf
 from bluffjax.environments.kemps import Kemps
 from bluffjax.examples.head_to_head.participants import METHODS
 from bluffjax.examples.kemps import kemps_gated_curriculum_ppo as gated
-from bluffjax.examples.run_utils import read_results
+from bluffjax.examples.run_utils import checkpoint_path, job_method, read_results
 from bluffjax.utils.paths import register_resolvers
 
 # 32 steps: longer than a hand of the solo and pair stages, so every update has finished hands
@@ -38,6 +39,24 @@ def _run(tmp_path, gates: tuple[float, float]) -> tuple[str, list[dict], list[di
     return run_dir, stages, read_results(run_dir)
 
 
+def _network(run_dir: str) -> bytes:
+    with open(checkpoint_path(run_dir, "full", "policy", 0), "rb") as f:
+        return f.read()
+
+
+def _final(run_dir: str) -> bytes:
+    """The network of the run's final/ directory, after checking that the
+    directory is a PPO run of one seed of the full game, as the head to head
+    and the exploiter read it."""
+    final_dir = os.path.join(run_dir, "final")
+    config = OmegaConf.to_container(OmegaConf.load(os.path.join(final_dir, "config.yaml")))
+    env = Kemps(**config["env_kwargs"])
+    assert env.num_teams == 2 and env.step_limit == 100
+    assert job_method(config["job_type"]) == "ppo" and config["num_seeds"] == 1
+    METHODS["PPO"].load(final_dir, config, env, "full", 0)
+    return _network(final_dir)
+
+
 def test_stages_follow_the_gates(tmp_path):
     """A gate of 0 is passed after gate_updates updates; the last stage takes
     the rest of the budget. The schedule and the logged steps run on across
@@ -62,6 +81,7 @@ def test_stages_follow_the_gates(tmp_path):
         env = Kemps(**config["env_kwargs"])
         assert env.num_teams == (2 if stage["name"] == "full" else 1)
         METHODS["PPO"].load(stage_dir, config, env, "full", 0)
+    assert _final(run_dir) == _network(os.path.join(run_dir, "3_full"))
 
 
 def test_a_gate_not_passed_ends_the_run_in_its_stage(tmp_path):
@@ -72,6 +92,7 @@ def test_a_gate_not_passed_ends_the_run_in_its_stage(tmp_path):
     assert stages[-1]["env_steps"] == ENVS * STEPS * UPDATES
     assert [row["curriculum/stage"] for row in rows] == [1] * GATE_UPDATES + [2] * (UPDATES - GATE_UPDATES)
     assert not os.path.exists(os.path.join(run_dir, "3_full"))
+    assert _final(run_dir) == _network(os.path.join(run_dir, "2_pair"))
 
 
 def test_the_from_scratch_control_is_the_last_stage_alone():
