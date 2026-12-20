@@ -21,15 +21,11 @@ current prize, points). Each information state determines one decision
 state, so a decision-state policy maps onto OpenSpiel's information states;
 the walk below builds that map from the true history and checks that it is
 a function. The policies compared are uniform play, random Dirichlet
-policies (one shared by both seats and an asymmetric pair), the backward-
-induction equilibrium and, when the run directories are present, trained
-networks from runs/2026-11-02_goofspiel_exploitability. Computations are in
-float64.
+policies (one shared by both seats and an asymmetric pair) and the backward-
+induction equilibrium. Computations are in float64.
 """
 
 import functools
-import glob
-import os
 
 import jax
 import jax.numpy as jnp
@@ -44,10 +40,6 @@ from bluffjax.utils.game_utils import goofspiel_exploitability as G  # noqa: E40
 
 # Our point difference is p0 - p1, OpenSpiel's (p0 - p1) / 2.
 SCALE = 2.0
-RUNS = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "..", "..", "..", "runs", "2026-11-02_goofspiel_exploitability",
-)
 
 
 def openspiel_game(n, turn_based=True):
@@ -238,53 +230,3 @@ def test_exploitability_matches_openspiel(n):
         if name == "nash":
             assert abs(ours[0]) < 1e-7
 
-
-def _checkpoints(n):
-    """(name, network, path, greedy) of the trained networks of the N-card
-    runs, one seed per kind."""
-    from bluffjax.networks.mlp import (
-        ActorCriticDiscreteMLP,
-        ActorDiscreteMLP,
-        QNetworkDiscreteMLP,
-    )
-
-    out = []
-    kinds = (
-        ("checkpoints", "ppo_nfsp", "avg_policy_0", ActorCriticDiscreteMLP, False),
-        ("checkpoints", "pqn_nfsp", "avg_policy_0", ActorDiscreteMLP, False),
-        ("checkpoints", "pqn_nfsp", "br_0", QNetworkDiscreteMLP, True),
-        ("leduc_best", "ppo_nfsp_leduc_best", "avg_policy_0", ActorCriticDiscreteMLP, False),
-        ("leduc_best", "pqn_nfsp_leduc_best", "avg_policy_0", ActorDiscreteMLP, False),
-    )
-    for folder, algo, file, cls, greedy in kinds:
-        pattern = os.path.join(RUNS, folder, f"n{n}", f"goofspiel_{algo}_n{n}_*", "full", f"{file}.msgpack")
-        for path in sorted(glob.glob(pattern))[:1]:
-            out.append((f"{algo}/{file}", cls(action_dim=n, hidden_dim=128), path, greedy))
-    for path in sorted(glob.glob(os.path.join(RUNS, "ppo", f"final_n{n}", "*", "full", "policy_0.msgpack")))[:1]:
-        out.append(("ppo/policy_0", ActorCriticDiscreteMLP(action_dim=n, hidden_dim=128), path, False))
-    return out
-
-
-def network_probs(n, network, path, greedy):
-    """(S, N) float64 policy of a saved network over the decision states."""
-    from bluffjax.examples.run_utils import load_params
-
-    t = G.build_tables(n)
-    params = load_params(path, network.init(jax.random.PRNGKey(0), jnp.zeros(t.obs.shape[1])))
-    out = network.apply(params, jnp.asarray(t.obs))
-    out = np.asarray(out[0] if isinstance(out, tuple) else out, dtype=np.float64)
-    out = np.where(t.legal, out, -np.inf)
-    if greedy:
-        return np.eye(n)[out.argmax(-1)]
-    e = np.exp(out - out.max(-1, keepdims=True))
-    return e / e.sum(-1, keepdims=True)
-
-
-@pytest.mark.parametrize("n", [3, 4])
-def test_trained_networks_match_openspiel(n):
-    nets = _checkpoints(n)
-    if not nets:
-        pytest.skip("no Goofspiel run directories")
-    for _, network, path, greedy in nets:
-        p = network_probs(n, network, path, greedy)
-        assert_match(n, p, p)

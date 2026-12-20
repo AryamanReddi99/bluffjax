@@ -38,3 +38,5 @@ wandb/
 # Training outputs (shipped opponents live in bluffjax/examples/<game>/checkpoints/)
 /checkpoints/
 /outputs/
+# Run outputs and results are not kept in this repository
+/runs/

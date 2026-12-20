@@ -1,1 +1,0 @@
-python -m bluffjax.benchmarking.final evaluate /home/reddi/dmlr-work/werewolf6/final/full_8p2w_visible_reveal/manifest.json /home/reddi/dmlr-work/werewolf6/final/full_8p2w_visible_reveal/out --settings werewolf --games 16384

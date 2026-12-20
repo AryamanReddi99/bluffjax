@@ -49,7 +49,7 @@ exploiter runs not found for the planned jobs (OUT_DIR/plan/exploiter.jsonl)
 and duplicates (the latest run is used); settings without checkpoint or
 head-to-head outputs.
 
-bundle copies what a runs/<date>_<name>/ directory keeps into DEST: every
+bundle copies what an archive of the evaluation keeps into DEST: every
 final run's config.yaml and results_thinned.jsonl.gz
 (runs/{setting}/{method}/{run}/; the records of results.jsonl with an exact
 evaluation, of every RESULTS_EVERY-th update, the last of each seed and those

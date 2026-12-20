@@ -37,7 +37,7 @@ The pipeline:
    response trained against it (1e8 env steps x 3 exploiter seeds).
 5. aggregate (aggregate.py): the tables (markdown and CSV) of all of them,
    mean and 95% confidence interval over the seeds; bundle copies them with
-   the runs' configs and logs into a runs/ directory.
+   the runs' configs and logs into one directory to archive.
 
 OUT_DIR layout: plan/, checkpoints/, h2h/{setting}/, exploiter/{setting}/,
 logs/, summary/ (each module's docstring has its files).

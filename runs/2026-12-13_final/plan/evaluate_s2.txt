@@ -1,1 +1,0 @@
-python -m bluffjax.benchmarking.final evaluate /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/eval/manifest.json /pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/dmlr-work/final/eval --settings kemps --games 16384

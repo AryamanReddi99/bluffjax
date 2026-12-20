@@ -7,7 +7,7 @@ num_steps_per_env_per_update: 64
 num_epochs: 4
 num_minibatches: 4
 
-# Tuned on N = 3..6 (runs/2026-11-02_goofspiel_exploitability, stages s1 and s2):
+# Tuned on N = 3..6 (the Goofspiel exploitability runs of 2 November 2026, stages s1 and s2):
 # constant lr 3e-4 and a strong constant entropy bonus (0.3; the advantages
 # are normalised). With ent_coef <= 0.1, or the bonus annealed, the policy
 # collapses to deterministic bids and exploitability returns to near uniform.
