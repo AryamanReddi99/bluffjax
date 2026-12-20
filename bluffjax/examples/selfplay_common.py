@@ -325,7 +325,7 @@ def kemps_game(config: dict) -> Game:
 
 def werewolf_game(config: dict) -> Game:
     """Werewolf: the learner plays every player of one team (the werewolves
-    or the village: villagers, doctor and seer) against random in the
+    or the village: villagers and seer) against random in the
     other, the team alternating over the games (werewolf_vs_random; the env
     pays every player its team's +10 / -10); the bluffjax/metrics/werewolf.py
     metrics of every rollout."""

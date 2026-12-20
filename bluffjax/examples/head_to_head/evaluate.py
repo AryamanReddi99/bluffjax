@@ -41,7 +41,7 @@ game. Sides (GAMES[...].sides):
     Kemps               A's team (team t: seats {t, t + num_teams}), A
                         playing both partners: teams swapped
     Werewolf            A's team: side 0 the werewolves, side 1 the humans
-                        (villagers, doctor, seer), B the other team
+                        (villagers, seer), B the other team
 Pair p's deal d is fold_in(fold_in(PRNGKey(seed), p), d) (split into the
 reset, env and action keys), independent of the batching; games run with
 env.step_env until done (the env's horizon is the only cut-off).

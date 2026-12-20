@@ -250,7 +250,7 @@ RUNS = {
     "bluff": ("bluff", {"env_kwargs.horizon": 12}),
     "five_card_draw": ("five_card_draw", {}),
     "seven_card_stud": ("seven_card_stud", {}),
-    "werewolf": ("werewolf", {"env_kwargs.num_agents": 5}),
+    "werewolf": ("werewolf", {"env_kwargs.num_agents": 5, "env_kwargs.num_werewolves": 1}),
     "goofspiel": ("goofspiel", {}),
     "kemps": ("kemps", {}),
 }

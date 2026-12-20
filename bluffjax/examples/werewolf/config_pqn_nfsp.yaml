@@ -45,14 +45,18 @@ sl_target_temperature: 0.1
 # bluffjax/examples/selfplay_common.py)
 sweep: null
 max_vmap_instances: 24  # instances per program; more run as consecutive chunks
-sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1, else float32
+# the reservoir's observations: bool if every feature is 0/1, uint8 for small
+# counts, else float32. With two or more werewolves the kill names are counts
+# (0, 1, 2). The final runs of 17 Dec 2026 stored bool, which keeps a 2 as a 1.
+sl_obs_dtype: uint8
 
 # Evaluation against random (*_vs_random metrics): the average policy (and the
-# BR, *_br_vs_random) plays every player of one team (the werewolf or the
+# BR, *_br_vs_random) plays every player of one team (the werewolves or the
 # village) in compare_episodes complete games against uniformly random legal
 # play in the other, the team alternating over the games, every compare_interval
 # updates and after the last one (selfplay_common.werewolf_vs_random)
 compare: true  # false: no evaluation against random
+# (the final runs: compare_episodes=512 compare_interval=10)
 compare_episodes: 10  # complete games against random
 compare_interval: 1  # updates between evaluations (and after the last)
 
@@ -60,10 +64,10 @@ env_name: werewolf
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 6
-  num_werewolves: 1
-  visible_votes: false  # true: every ballot is public as soon as it is cast
-  reveal_roles: false  # true: the role of a player voted out is public
+  num_agents: 8
+  num_werewolves: 2
+  visible_votes: true  # every ballot is public as soon as it is cast
+  reveal_roles: true  # the role of a player voted out is public
 
 # wandb
 project: bluffjax

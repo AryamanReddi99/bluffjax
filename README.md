@@ -76,17 +76,17 @@ Click a game to play it.
 | 7-Card Stud 🆕 | `seven_card_stud` | 2–10 | 76+262n | 4 | AEC | chips/hand |
 | Goofspiel | `goofspiel` | ≥2 | N(n+2)+n | N (13; `num_cards`) | Parallel | win rate; exploitability for n = 2, N ≤ 6 |
 | Bluff 🆕 | `bluff` | ≥2 | 274+115n | 29 | AEC | win rate |
-| Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 9+6n+5n² | 3n+2 | AEC | win rate |
+| Werewolf 🆕 | `werewolf` | ≥2w+2 with w werewolves | 230 at n = 6 ([formula](bluffjax/environments/werewolf/rules.md)) | 3n−2 | AEC | win rate |
 | Kemps 🆕 | `kemps` | 4 (2: one team) | 94 | 27 | Parallel | win rate |
 
-<sub>🆕 not previously studied in RL. Sizes are for the default settings (for Kemps: 1 pre-game step with 4 private tokens, 4 public symbols).</sub>
+<sub>🆕 not previously studied in RL. Sizes are for the default settings (for Kemps: 1 pre-game step with 4 private tokens, 4 public symbols; for Werewolf: 6 players, 1 werewolf, hidden votes, no revealed roles, and 705 observation entries with 8 players, 2 werewolves, visible votes and revealed roles).</sub>
 
 The new games each test something different:
 
 - **5-Card Draw**: players swap cards with the house between betting rounds, so the deception moves from bet sizes to the draw.
 - **7-Card Stud**: hands are revealed card by card across several betting rounds, giving long horizons and dense public information.
 - **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode. Only the end of the game scores: the reward is zero-sum and terminal, +1 for the player who goes out and, for every other player, 1 − n × its share of the cards still in hands.
-- **Werewolf**: the first JAX implementation of multi-round Werewolf with multiple roles (werewolves, seer, doctor, villagers). Every day starts with public role claims, which may be lies (a seer claim names a player and says whether it is a werewolf), followed by two rounds of accusations and a vote.
+- **Werewolf**: the first JAX implementation of multi-round Werewolf with hidden roles (werewolves, a seer, villagers). Every day the seer and the werewolves may publicly report a player as a werewolf or as not one, and a report may be a lie; then everyone votes. The observation holds the whole public history of deaths, reports and votes. Options: several werewolves who know each other, ballots shown as they are cast, and the role of a voted-out player revealed.
 - **Kemps**: teams of two try to collect four of a kind, then must signal their partner publicly without the opposing team noticing; partners can only agree on a secret through private messages exchanged before the deal.
 
 **AEC vs. parallel.** In turn-based (AEC) games, `obs` and `action` belong to the player to move. In simultaneous-move (parallel) games, both have a leading `num_agents` axis. In both cases `reward` is a vector with one entry per agent.

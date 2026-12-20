@@ -46,7 +46,8 @@ evaluated policy (exploitability, value_vs_random, *_vs_random).
   steps of cross-entropy over the legal actions on uniform minibatches of
   sl_batch_size from it (none while it is empty). The reservoir stores the
   observations as sl_obs_dtype, a setting of the game: bool (a quarter of
-  float32's memory) where every observation feature is 0 or 1, float32
+  float32's memory) where every observation feature is 0 or 1, uint8 (the
+  same memory) where every feature is a whole number from 0 to 255, float32
   otherwise; the average policy trains on them as float32. Adam (eps 1e-5) after
   clipping the gradient's global norm to sl_max_grad_norm, learning rate
   linear over all SL steps from sl_lr to sl_lr x sl_lr_final_frac.
@@ -120,7 +121,7 @@ from bluffjax.utils.typing import BoolArray, FloatArray, IntArray, PRNGKeyArray
 BR_MODE_SCHEMES = ("anticipatory", "learner_seat")
 SL_TARGETS = ("sampled", "greedy", "sharpened")
 # sl_obs_dtype: the dtype the reservoir stores observations in
-SL_OBS_DTYPES = {"float32": jnp.float32, "bool": jnp.bool_}
+SL_OBS_DTYPES = {"float32": jnp.float32, "bool": jnp.bool_, "uint8": jnp.uint8}
 # Scalar hyperparameters of NFSP itself a sweep may vary (and the BR's)
 NFSP_SWEEPABLE = (
     "anticipatory_eta",

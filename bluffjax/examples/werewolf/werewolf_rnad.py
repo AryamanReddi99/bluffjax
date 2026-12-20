@@ -4,7 +4,7 @@ R-NaD in self-play for Werewolf: rnad_common on selfplay_common.werewolf_game
 evaluation, what is logged and the run directory). Hyperparameters in
 config_rnad.yaml.
 
-Two teams, the werewolves and the village (villagers, doctor and seer), dealt
+Two teams, the werewolves and the village (villagers and seer), dealt
 at random every game and paid alike by the env (Teams in R-NaD's reward
 transformation). The learner plays every player of one team against random
 in the other, the team alternating over the games
