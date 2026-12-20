@@ -55,7 +55,7 @@ ENV_KWARGS = {
     "bluff": dict(num_agents=2, horizon=200),
     "five_card_draw": dict(num_agents=2),
     "seven_card_stud": dict(num_agents=2),
-    "werewolf": dict(num_agents=8, num_werewolves=2),
+    "werewolf": dict(num_agents=6),
 }
 EVAL_STATS = (
     "win_rate",
@@ -281,7 +281,7 @@ DENOMINATORS = {
     "bluff": {"lie_rate": "n_plays"},
     "werewolf": {
         "villager_vote_accuracy": "n_villager_votes",
-        "doctor_save_rate": "n_doctor_nights",
+        "seer_report_rate": "n_seer_claim_turns",
     },
 }
 

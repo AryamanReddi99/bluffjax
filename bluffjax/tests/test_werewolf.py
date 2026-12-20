@@ -3,10 +3,11 @@
 (selfplay_common.werewolf_game).
 
 Most checks run on random legal play: every reachable state of a few hundred
-games is checked against the rules (and the observation against a numpy
-reference), so they cover all roles at all indices. Crafted states check each
-phase's masks and effects by hand, and a search over every possible course of
-a game checks that no game can reach the horizon without a winner.
+games is checked against the rules (legal actions, effects of the step, who
+acts next, and the observation against a numpy reference), so they cover all
+roles at all indices, for one and several werewolves, with hidden and with
+visible votes. Games played by hand check each phase's masks and effects on
+known players.
 """
 
 import functools
@@ -18,30 +19,51 @@ import pytest
 
 from bluffjax import make
 from bluffjax.environments.werewolf.werewolf import (
-    CLAIM_DOCTOR,
-    CLAIM_NONE,
-    CLAIM_SEER_HUMAN,
-    CLAIM_SEER_WEREWOLF,
-    DOCTOR,
-    NUM_PHASES,
-    PHASE_ACCUSE_1,
-    PHASE_ACCUSE_2,
+    NO_REPORT,
     PHASE_CLAIM,
     PHASE_NIGHT,
     PHASE_VOTE,
+    REPORT_HUMAN,
+    REPORT_WEREWOLF,
     SEER,
     VILLAGER,
     WEREWOLF,
     max_game_length,
+    num_days,
+    num_nights,
 )
 
-VALID = [(n, k) for n in range(3, 10) for k in range(1, 5) if 2 * k < n]
+# (num_agents, num_werewolves, visible_votes[, reveal_roles])
+CONFIGS = [
+    (4, 1, False),
+    (5, 1, False),
+    (6, 1, False),
+    (7, 1, False),
+    (8, 1, False),
+    (6, 1, True),
+    (7, 1, True),
+    (6, 2, False),
+    (7, 2, True),
+    (8, 2, False),
+    (8, 2, True),
+    (9, 3, True),
+    (6, 1, False, True),
+    (7, 2, False, True),
+    (8, 2, True, True),
+]
+ONE_WEREWOLF = [4, 5, 6, 7, 8]
 NUM_GAMES = 400
-DAY_PHASES = (PHASE_CLAIM, PHASE_ACCUSE_1, PHASE_ACCUSE_2, PHASE_VOTE)
+configs = pytest.mark.parametrize("config", CONFIGS, ids=str)
 
 
-def _env(n=8, k=2):
-    return make("werewolf", num_agents=n, num_werewolves=k)
+def _env(n=6, werewolves=1, visible=False, reveal=False):
+    return make(
+        "werewolf",
+        num_agents=n,
+        num_werewolves=werewolves,
+        visible_votes=visible,
+        reveal_roles=reveal,
+    )
 
 
 def _np(tree):
@@ -49,7 +71,7 @@ def _np(tree):
 
 
 @functools.lru_cache(maxsize=None)
-def random_games(n, k, num_games=NUM_GAMES, seed=0):
+def random_games(config, num_games=NUM_GAMES, seed=0):
     """Random legal play of num_games games with step_env (frozen once over),
     for env.horizon steps.
 
@@ -57,7 +79,7 @@ def random_games(n, k, num_games=NUM_GAMES, seed=0):
     actions, the action, rewards, done, info, the state after the step, its
     observation, and whether the step belongs to the game (live).
     """
-    env = _env(n, k)
+    env = _env(*config)
     B = num_games
     state, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(seed), B))
 
@@ -67,7 +89,7 @@ def random_games(n, k, num_games=NUM_GAMES, seed=0):
         k_act, k_step = jax.random.split(key)
         logits = jnp.where(avail, 0.0, -jnp.inf)
         action = jax.random.categorical(k_act, logits, axis=-1)
-        ns, obs, reward, _, done, info = jax.vmap(env.step_env)(
+        ns, obs, reward, absorbing, done, info = jax.vmap(env.step_env)(
             jax.random.split(k_step, B), s, action
         )
         keep = lambda new, old: jnp.where(
@@ -79,6 +101,7 @@ def random_games(n, k, num_games=NUM_GAMES, seed=0):
             avail=avail,
             action=action,
             reward=reward,
+            absorbing=absorbing,
             done=done,
             info=info,
             next=ns,
@@ -95,268 +118,53 @@ def random_games(n, k, num_games=NUM_GAMES, seed=0):
     return _np(rec)
 
 
-def _select(tree, mask):
-    return jax.tree_util.tree_map(lambda x: x[mask], tree)
-
-
 def _at(tree, t, b):
     return jax.tree_util.tree_map(lambda x: x[t, b], tree)
 
 
-def _winner(alive, roles):
-    num_ww = (alive & (roles == WEREWOLF)).sum(-1)
-    num_humans = (alive & (roles != WEREWOLF)).sum(-1)
-    return np.where(num_ww == 0, 0, np.where(num_ww >= num_humans, 1, -1))
+def live_steps(config):
+    """(state, legal, action, next state, obs, reward, done) of every step of
+    the random games."""
+    rec = random_games(config)
+    T, B = rec["live"].shape
+    for t in range(T):
+        for b in range(B):
+            if rec["live"][t, b]:
+                yield (
+                    _at(rec["state"], t, b),
+                    rec["avail"][t, b],
+                    int(rec["action"][t, b]),
+                    _at(rec["next"], t, b),
+                    rec["obs"][t, b],
+                    rec["reward"][t, b],
+                    bool(rec["done"][t, b]),
+                )
 
 
-def _absolute(avail_rel, cp):
-    """Relative player mask (B, n) -> absolute player mask."""
-    n = avail_rel.shape[-1]
-    abs_idx = (cp[:, None] + np.arange(n)[None, :]) % n
-    out = np.zeros_like(avail_rel)
-    np.put_along_axis(out, abs_idx, avail_rel, axis=-1)
-    return out
+def seat_order(first, alive):
+    n = len(alive)
+    return [p % n for p in range(first, first + n) if alive[p % n]]
 
 
-def crafted(env, roles, alive=None, phase=PHASE_NIGHT, **fields):
-    """A state with the given roles (night order: doctor, seer, werewolves by
-    index) and fields."""
+def named_player(cp, action, n):
+    """The absolute player an action of player cp names (None: silent)."""
+    m = n - 1
+    return None if action == 3 * m else (cp + 1 + action % m) % n
+
+
+def offset(cp, player, n):
+    """The action offset with which player cp names `player`."""
+    return (player - cp - 1) % n
+
+
+def crafted(env, roles, **fields):
+    """A reset state with the given roles (the seer to act) and fields."""
     state, _ = env.reset(jax.random.PRNGKey(0))
     roles = np.asarray(roles)
-    night_order = [
-        int(np.flatnonzero(roles == DOCTOR)[0]),
-        int(np.flatnonzero(roles == SEER)[0]),
-        *np.flatnonzero(roles == WEREWOLF).tolist(),
-    ]
-    alive = np.ones(len(roles), bool) if alive is None else np.asarray(alive, bool)
-    state = state.replace(
-        roles=jnp.asarray(roles, jnp.int32),
-        alive=jnp.asarray(alive),
-        night_order=jnp.asarray(night_order, jnp.int32),
-        phase=jnp.int32(phase),
-    )
+    fields = {"roles": roles, "current_player_idx": np.argmax(roles == SEER), **fields}
     return state.replace(
-        **{k: jnp.asarray(v, getattr(state, k).dtype) for k, v in fields.items()}
+        **{k: jnp.asarray(v, dtype=getattr(state, k).dtype) for k, v in fields.items()}
     )
-
-
-# roles of the crafted 6-player states: [V, WW, D, V, S, WW]
-ROLES6 = [VILLAGER, WEREWOLF, DOCTOR, VILLAGER, SEER, WEREWOLF]
-
-
-def reference_obs(s, n):
-    """The observation of the player to act in state s (numpy, one game),
-    from rules.md."""
-    cp = int(s.current_player_idx)
-    rel = lambda p: (p - cp) % n
-    seat = lambda j: (cp + j) % n
-    role = int(s.roles[cp])
-    out = [np.eye(4)[role], np.eye(NUM_PHASES)[int(s.phase)]]
-    out.append([s.alive[seat(j)] for j in range(n)])
-    out.append(
-        [role == WEREWOLF and j > 0 and s.roles[seat(j)] == WEREWOLF for j in range(n)]
-    )
-    seer = np.zeros((n, 3))
-    if role == SEER:
-        for j in range(n):
-            seer[j, int(s.seer_results[seat(j)]) + 1] = 1
-    out.append(seer.reshape(-1))
-    claims = np.zeros((n, 2 * n + 1))
-    for p in range(n):
-        kind, t = int(s.claim_kind[p]), int(s.claim_target[p])
-        if kind == CLAIM_DOCTOR:
-            claims[rel(p), 0] = 1
-        elif kind == CLAIM_SEER_WEREWOLF:
-            claims[rel(p), 1 + rel(t)] = 1
-        elif kind == CLAIM_SEER_HUMAN:
-            claims[rel(p), 1 + n + rel(t)] = 1
-    out.append(claims.reshape(-1))
-    acc = np.zeros((2, n, n))
-    for r in range(2):
-        for p in range(n):
-            if s.accusations[r, p] >= 0:
-                acc[r, rel(p), rel(int(s.accusations[r, p]))] = 1
-    out.append(acc.reshape(-1))
-    votes = np.zeros((n, n))
-    for p in range(n):
-        if s.last_votes[p] >= 0:
-            votes[rel(p), rel(int(s.last_votes[p]))] = 1
-    out.append(votes.reshape(-1))
-    return np.concatenate([np.asarray(x, np.float32).reshape(-1) for x in out])
-
-
-# ---------------------------------------------------------------- night
-
-
-@pytest.mark.parametrize("n,k", [(8, 2), (7, 3), (5, 1)])
-def test_night_targets_every_role_and_index(n, k):
-    """Night masks name the intended players for every role at every index,
-    and the chosen target is the player the action names."""
-    rec = random_games(n, k)
-    m = rec["live"] & (rec["state"].phase == PHASE_NIGHT)
-    s, nxt = _select(rec["state"], m), _select(rec["next"], m)
-    avail, action = rec["avail"][m], rec["action"][m]
-    rows = np.arange(len(action))
-    cp, slot = s.current_player_idx, s.night_subphase
-    assert (s.night_order[rows, np.minimum(slot, k + 1)] == cp).all()
-    assert s.alive[rows, cp].all()
-
-    role = s.roles[rows, cp]
-    idx = np.arange(n)[None, :]
-    expected = np.where(
-        (slot == 0)[:, None],
-        s.alive,  # doctor: any living player, itself included
-        np.where(
-            (slot == 1)[:, None],
-            s.alive & (idx != cp[:, None]),  # seer: any other living player
-            s.alive & (s.roles != WEREWOLF),  # werewolf: any living human
-        ),
-    )
-    assert (
-        role == np.where(slot == 0, DOCTOR, np.where(slot == 1, SEER, WEREWOLF))
-    ).all()
-    np.testing.assert_array_equal(_absolute(avail[:, :n], cp), expected)
-    assert not avail[:, n:].any(), "a claim or the no-op offered at night"
-
-    # Every role acts at every index.
-    for r in (DOCTOR, SEER, WEREWOLF):
-        assert (np.bincount(cp[role == r], minlength=n) > 0).all()
-
-    # The action names the player it targets.
-    target = (cp + action) % n
-    assert (action < n).all()
-    np.testing.assert_array_equal(nxt.doctor_target[slot == 0], target[slot == 0])
-    sm = slot == 1
-    np.testing.assert_array_equal(nxt.seer_target[sm], target[sm])
-    seen = nxt.seer_results[rows[sm], target[sm]]
-    is_ww = s.roles[rows[sm], target[sm]] == WEREWOLF
-    np.testing.assert_array_equal(seen, np.where(is_ww, 1.0, -1.0))
-    wm = slot >= 2
-    np.testing.assert_array_equal(
-        nxt.werewolf_targets[rows[wm], slot[wm] - 2], target[wm]
-    )
-
-
-@pytest.mark.parametrize("n,k", [(8, 2), (7, 3)])
-def test_night_victim(n, k):
-    """The victim is a most-picked target of the living werewolves, a human,
-    and survives exactly when the doctor protected it."""
-    rec = random_games(n, k)
-    s, nxt = rec["state"], rec["next"]
-    resolved = (
-        rec["live"]
-        & (s.phase == PHASE_NIGHT)
-        & ((nxt.phase != PHASE_NIGHT) | rec["done"])
-    )
-    s, nxt = _select(s, resolved), _select(nxt, resolved)
-    died = s.alive & ~nxt.alive
-    assert (died.sum(-1) <= 1).all()
-    ww = s.night_order[:, 2:]
-    picks = np.where(np.take_along_axis(s.alive, ww, -1), nxt.werewolf_targets, -1)
-    counts = (picks[:, :, None] == np.arange(n)[None, None, :]).sum(1)
-    most = counts == counts.max(-1, keepdims=True)
-    victim = died.argmax(-1)
-    rows = np.arange(len(victim))
-    has_victim = died.any(-1)
-    assert most[rows, victim][has_victim].all()
-    assert (s.roles[rows, victim][has_victim] != WEREWOLF).all()
-    assert (victim[has_victim] != nxt.doctor_target[has_victim]).all()
-    # Nobody died: the doctor protected a most-picked target.
-    saved = ~has_victim
-    assert saved.any() and has_victim.any()
-    assert (nxt.doctor_target[saved] >= 0).all()
-    assert most[rows[saved], nxt.doctor_target[saved]].all()
-
-
-@pytest.mark.parametrize(
-    "dead, actor, slot, legal",
-    [
-        # roles [V, WW, D, V, S, WW], night order [D=2, S=4, WW=1, WW=5]
-        ([], 1, 2, [0, 2, 3, 4]),
-        ([], 5, 3, [0, 2, 3, 4]),
-        ([], 4, 1, [0, 1, 2, 3, 5]),
-        ([], 2, 0, [0, 1, 2, 3, 4, 5]),
-        ([3], 1, 2, [0, 2, 4]),
-        ([3], 4, 1, [0, 1, 2, 5]),
-        ([3], 2, 0, [0, 1, 2, 4, 5]),
-    ],
-)
-def test_crafted_night_masks(dead, actor, slot, legal):
-    """A werewolf can't target itself or its partner, the seer can't check
-    itself, the doctor can protect itself; dead players are never targets."""
-    env = _env(6, 2)
-    alive = np.ones(6, bool)
-    alive[dead] = False
-    state = crafted(
-        env, ROLES6, alive, night_subphase=slot, current_player_idx=actor
-    )
-    avail = np.asarray(env.get_avail_actions(state))
-    targets = sorted((actor + np.flatnonzero(avail[:6])) % 6)
-    assert targets == legal
-    assert not avail[6:].any()
-
-
-# ---------------------------------------------------------------- day masks
-
-
-@pytest.mark.parametrize("n,k", VALID)
-def test_day_masks(n, k):
-    """Claim: a seer claim (either report) about any other living player, the
-    doctor claim or no claim. Accuse: another living player or pass. Vote:
-    another living player. Every living player always has a legal action."""
-    rec = random_games(n, k)
-    live, s, avail = rec["live"], rec["state"], rec["avail"]
-    cp = s.current_player_idx
-    others = s.alive & (np.arange(n) != cp[..., None])
-    rel_others = np.take_along_axis(
-        others, (cp[..., None] + np.arange(n)) % n, axis=-1
-    )
-    phase = s.phase
-    claim = phase == PHASE_CLAIM
-    accuse = (phase == PHASE_ACCUSE_1) | (phase == PHASE_ACCUSE_2)
-    vote = phase == PHASE_VOTE
-    day = claim | accuse | vote
-    m = live & day
-    expected = np.concatenate(
-        [
-            rel_others & (accuse | vote)[..., None],
-            rel_others & claim[..., None],
-            rel_others & claim[..., None],
-            claim[..., None],
-            (claim | accuse)[..., None],
-        ],
-        axis=-1,
-    )
-    np.testing.assert_array_equal(avail[m], expected[m])
-    assert avail[live].any(-1).all()
-    for p in DAY_PHASES:
-        assert (live & (phase == p)).any()
-
-
-def test_crafted_day_masks():
-    """6 players, 3 (a villager) dead, player 4 (the seer) to act."""
-    env = _env(6, 2)
-    n = 6
-    alive = [1, 1, 1, 0, 1, 1]
-    # relative to player 4: 0 = 4 itself, 1 = 5, 2 = 0, 3 = 1, 4 = 2, 5 = 3 (dead)
-    others = [0, 1, 1, 1, 1, 0]
-    for phase, targets, claims, noop in [
-        (PHASE_CLAIM, [0] * 6, others, True),
-        (PHASE_ACCUSE_1, others, [0] * 6, True),
-        (PHASE_ACCUSE_2, others, [0] * 6, True),
-        (PHASE_VOTE, others, [0] * 6, False),
-    ]:
-        state = crafted(env, ROLES6, alive, phase=phase, current_player_idx=4)
-        avail = np.asarray(env.get_avail_actions(state))
-        assert avail.shape == (3 * n + 2,)
-        np.testing.assert_array_equal(avail[:n], targets)
-        np.testing.assert_array_equal(avail[n : 2 * n], claims)
-        np.testing.assert_array_equal(avail[2 * n : 3 * n], claims)
-        assert avail[3 * n] == (phase == PHASE_CLAIM)
-        assert avail[3 * n + 1] == noop
-
-
-# ---------------------------------------------------------------- claims, accusations, votes
 
 
 def _act(env, state, actor, action, key=0):
@@ -365,513 +173,412 @@ def _act(env, state, actor, action, key=0):
     return env.step_env(jax.random.PRNGKey(key), state, jnp.int32(action))
 
 
-def test_crafted_day():
-    """A full day of 6 players from first speaker 2 (3 is dead): claims of
-    every kind (true and false), a claim kept by no claim, both accusation
-    rounds and the vote, and what player 0 and player 5 observe of them."""
-    env = _env(6, 2)
-    n = 6
-    wolf, human, doctor, noop = n, 2 * n, 3 * n, 3 * n + 1
-    alive = [1, 1, 1, 0, 1, 1]
-    state = crafted(
-        env,
-        ROLES6,
-        alive,
-        phase=PHASE_CLAIM,
-        current_player_idx=2,
-        start_player_idx=2,
-        # earlier claims: 0 said it is the doctor, dead 3 cleared 4
-        claim_kind=[CLAIM_DOCTOR, 0, 0, CLAIM_SEER_HUMAN, 0, 0],
-        claim_target=[-1, -1, -1, 4, -1, -1],
-        last_votes=[1, 3, 3, 1, 3, 3],  # the day before, when 3 was eliminated
+def longest_game(werewolves, humans):
+    """(days, nights, steps) of the longest games from the start of a night,
+    by trying both outcomes of every vote (rules.md, Episode length)."""
+    steps = 1 + werewolves
+    humans -= 1
+    if werewolves >= humans:
+        return 0, 1, steps
+    steps += 1 + werewolves + werewolves + humans
+    rest = [(0, 0, 0)]
+    if werewolves > 1:
+        rest.append(longest_game(werewolves - 1, humans))
+    if werewolves < humans - 1:
+        rest.append(longest_game(werewolves, humans - 1))
+    return (
+        1 + max(r[0] for r in rest),
+        1 + max(r[1] for r in rest),
+        steps + max(r[2] for r in rest),
     )
-    # Claims, in seat order from 2: the doctor tells the truth, the seer
-    # reports werewolf 5 (rel. 1), werewolf 5 claims seer and accuses the
-    # seer (rel. 5), 0 makes no claim (keeps its doctor claim), werewolf 1
-    # says 2 (rel. 1) is not a werewolf.
-    for actor, action in [
-        (2, doctor), (4, wolf + 1), (5, wolf + 5), (0, noop), (1, human + 1)
-    ]:
-        state, *_ = _act(env, state, actor, action)
-    assert int(state.phase) == PHASE_ACCUSE_1 and int(state.current_player_idx) == 2
-    np.testing.assert_array_equal(
-        state.claim_kind,
-        [CLAIM_DOCTOR, CLAIM_SEER_HUMAN, CLAIM_DOCTOR, CLAIM_SEER_HUMAN,
-         CLAIM_SEER_WEREWOLF, CLAIM_SEER_WEREWOLF],
+
+
+def village_win_probability(werewolves, humans):
+    """Chance that the humans win from the start of a night if every vote
+    eliminates a uniformly random living player."""
+    humans -= 1
+    if werewolves >= humans:
+        return 0.0
+    alive = werewolves + humans
+    hit = 1.0 if werewolves == 1 else village_win_probability(werewolves - 1, humans)
+    miss = (
+        0.0
+        if werewolves >= humans - 1
+        else village_win_probability(werewolves, humans - 1)
     )
-    np.testing.assert_array_equal(state.claim_target, [-1, 2, -1, 4, 5, 4])
-    # Accusations: round 1, then round 2
-    acc1 = {2: 5, 4: 5, 5: 4, 0: None, 1: 4}
-    acc2 = {2: None, 4: 5, 5: 2, 0: 5, 1: 2}
-    for rnd, acc in ((PHASE_ACCUSE_1, acc1), (PHASE_ACCUSE_2, acc2)):
-        assert int(state.phase) == rnd
-        for actor in (2, 4, 5, 0, 1):
-            t = acc[actor]
-            state, *_ = _act(env, state, actor, noop if t is None else (t - actor) % n)
-    np.testing.assert_array_equal(state.accusations, [[-1, 4, 5, -1, 5, 4], [5, 2, -1, -1, 5, 2]])
-    assert int(state.phase) == PHASE_VOTE
-
-    # Werewolf 5 observes the day during the vote: yesterday's votes are
-    # still shown after two of today's votes
-    for actor, t in [(2, 5), (4, 5)]:
-        state, *_ = _act(env, state, actor, (t - actor) % n)
-    obs = np.asarray(env.obs_from_state(state))
-    assert int(state.current_player_idx) == 5
-    np.testing.assert_array_equal(obs, reference_obs(_np(state), n))
-    o = 4 + NUM_PHASES + 5 * n
-    claims = obs[o : o + n * (2 * n + 1)].reshape(n, 2 * n + 1)
-    o += n * (2 * n + 1)
-    acc = obs[o : o + 2 * n * n].reshape(2, n, n)
-    votes = obs[o + 2 * n * n :].reshape(n, n)
-    # observer 5: relative j is player (5 + j) % 6
-    np.testing.assert_array_equal(claims[1], np.eye(2 * n + 1)[0])  # 0: doctor
-    np.testing.assert_array_equal(claims[2], np.eye(2 * n + 1)[1 + n + 3])  # 1: "2 is not"
-    np.testing.assert_array_equal(claims[5], np.eye(2 * n + 1)[1 + 0])  # 4: "5 is a werewolf"
-    np.testing.assert_array_equal(claims[0], np.eye(2 * n + 1)[1 + 5])  # 5 itself: "4 is"
-    np.testing.assert_array_equal(claims[4], np.eye(2 * n + 1)[1 + n + 5])  # dead 3: "4 is not"
-    assert acc[0, 0, 5] == 1 and acc[1, 0, 3] == 1  # 5 accused 4, then 2
-    assert acc[0].sum() == 4 and acc[1].sum() == 4
-    np.testing.assert_array_equal(np.flatnonzero(votes.sum(1)), [0, 1, 2, 3, 4, 5])
-    assert votes[4, 2] == 1  # dead 3 voted for 1 yesterday
-    # finish the vote: 5 has 3 votes (2, 4, 0), 4 has 2 (5, 1)
-    for actor, t in [(5, 4), (0, 5), (1, 4)]:
-        state, _, reward, _, done, _ = _act(env, state, actor, (t - actor) % n)
-    assert not bool(state.alive[5]) and not bool(done)
-    np.testing.assert_array_equal(state.last_votes, [5, 4, 5, -1, 5, 4])
-    assert int(state.phase) == PHASE_NIGHT
-    np.testing.assert_array_equal(reward, np.zeros(n))
-    # the accusations and claims stay visible at night
-    np.testing.assert_array_equal(state.accusations[0], [-1, 4, 5, -1, 5, 4])
-    np.testing.assert_array_equal(state.claim_target, [-1, 2, -1, 4, 5, 4])
+    return werewolves / alive * hit + humans / alive * miss
 
 
-@pytest.mark.parametrize("n,k", [(8, 2), (6, 1), (9, 4)])
-def test_public_channels_follow_the_actions(n, k):
-    """Replaying the actions of random games: every claim replaces the
-    claimer's latest claim (no claim keeps it), accusations are those of the
-    current day's rounds (cleared at the start of each day), the votes are
-    published when the vote is over (and only then); the observation of every
-    state equals the numpy reference."""
-    rec = random_games(n, k)
-    s, nxt = rec["state"], rec["next"]
-    T, B = rec["live"].shape
-    num_claims = {kind: 0 for kind in range(4)}
-    for b in range(B):
-        kind = np.zeros(n, int)
-        target = np.full(n, -1)
-        acc = np.full((2, n), -1)
-        last_votes = np.full(n, -1)
-        votes = np.full(n, -1)
-        for t in np.flatnonzero(rec["live"][:, b]):
-            st = _at(s, t, b)
-            phase, cp, a = int(st.phase), int(st.current_player_idx), int(rec["action"][t, b])
-            if phase == PHASE_CLAIM and st.phase_progress == 0:
-                acc[:] = -1  # a new day
-            if phase == PHASE_VOTE and st.phase_progress == 0:
-                votes[:] = -1
-            np.testing.assert_array_equal(st.claim_kind, kind)
-            np.testing.assert_array_equal(st.claim_target, target)
-            np.testing.assert_array_equal(st.accusations, acc)
-            np.testing.assert_array_equal(st.last_votes, last_votes)
-            if phase == PHASE_VOTE:
-                np.testing.assert_array_equal(st.votes, votes)
-            named = (cp + a % n) % n
-            if phase == PHASE_CLAIM:
-                if a < 3 * n:
-                    kind[cp] = CLAIM_SEER_WEREWOLF if a < 2 * n else CLAIM_SEER_HUMAN
-                    target[cp] = named
-                elif a == 3 * n:
-                    kind[cp], target[cp] = CLAIM_DOCTOR, -1
-                num_claims[CLAIM_NONE if a == 3 * n + 1 else kind[cp]] += 1
-            elif phase in (PHASE_ACCUSE_1, PHASE_ACCUSE_2):
-                acc[phase - PHASE_ACCUSE_1, cp] = named if a < n else -1
-            elif phase == PHASE_VOTE:
-                votes[cp] = named
-                if st.phase_progress + 1 == st.alive.sum():
-                    last_votes = votes.copy()
-            obs_ref = reference_obs(_at(nxt, t, b), n)
-            np.testing.assert_array_equal(rec["obs"][t, b], obs_ref)
-    assert min(num_claims.values()) > 20, num_claims
+# ------------------------------------------------------------------ references
 
 
-# ---------------------------------------------------------------- turns
+def reference_obs(s, env):
+    """The observation of rules.md from a (numpy) state, written with loops."""
+    n, D, N = env.num_agents, env.num_days, env.num_nights
+    cp = int(s.current_player_idx)
+    role = int(s.roles[cp])
 
+    def rel(p):
+        return (int(p) - cp) % n
 
-def _segments(rec, b):
-    """Phases of game b in order: (phase, actors, alive at the start, state)."""
-    s = rec["state"]
-    out = []
-    for t in np.flatnonzero(rec["live"][:, b]):
-        phase = s.phase[t, b]
-        if not out or out[-1][0] != phase:
-            out.append((phase, [], s.alive[t, b].copy(), _at(s, t, b)))
-        out[-1][1].append(int(s.current_player_idx[t, b]))
-    return out
-
-
-def _seat_order(first, alive):
-    n = len(alive)
-    return [(first + i) % n for i in range(n) if alive[(first + i) % n]]
-
-
-@pytest.mark.parametrize("n,k", [(8, 2), (9, 1)])
-def test_dead_players_never_act(n, k):
-    rec = random_games(n, k)
-    live = rec["live"]
-    s = rec["state"]
-    cp = s.current_player_idx
-    actor_alive = np.take_along_axis(s.alive, cp[..., None], -1)[..., 0]
-    assert actor_alive[live].all()
-
-
-@pytest.mark.parametrize("n,k", VALID)
-def test_no_op_only_when_claiming_or_accusing(n, k):
-    """The no-op (no claim, pass) is legal only in the claim and accuse
-    phases; at night and in the vote every player who acts picks a target."""
-    rec = random_games(n, k)
-    live, phase, avail = rec["live"], rec["state"].phase, rec["avail"]
-    allowed = (phase == PHASE_CLAIM) | (phase == PHASE_ACCUSE_1) | (phase == PHASE_ACCUSE_2)
-    np.testing.assert_array_equal(avail[..., 3 * n + 1][live], allowed[live])
-
-
-@pytest.mark.parametrize("n,k", [(8, 2), (9, 1)])
-def test_turn_order(n, k):
-    """Each night, the living night actors act once in night order. Each day
-    is a claim round, two accusation rounds and a vote, in which every living
-    player acts once, in seat order from the day's first speaker, who is the
-    next living player after the previous day's first speaker. The first day
-    starts at a uniformly random index."""
-    rec = random_games(n, k)
-    first_day_speaker = []
-    num_rotations = 0
-    for b in range(NUM_GAMES):
-        prev_first = None
-        segs = _segments(rec, b)
-        for i, (phase, actors, alive, st) in enumerate(segs):
-            # A game only ends on the last action of a night or a vote.
-            assert phase == (segs[i - 1][0] + 1) % NUM_PHASES if i else phase == PHASE_NIGHT
-            if phase == PHASE_NIGHT:
-                assert actors == [int(p) for p in st.night_order if alive[p]]
-                continue
-            first = actors[0]
-            assert actors == _seat_order(first, alive)
-            if phase == PHASE_CLAIM:
-                if prev_first is None:
-                    first_day_speaker.append(first)
-                else:
-                    assert first == _seat_order(prev_first + 1, alive)[0]
-                    num_rotations += 1
-                prev_first = first
-            else:
-                assert first == segs[i - 1][1][0]
-                np.testing.assert_array_equal(alive, segs[i - 1][2])
-    assert len(first_day_speaker) > NUM_GAMES // 2 and num_rotations > 200
-    counts = np.bincount(first_day_speaker, minlength=n)
-    p = 1.0 / n
-    sigma = np.sqrt(p * (1 - p) / len(first_day_speaker))
-    assert np.abs(counts / len(first_day_speaker) - p).max() < 5 * sigma, counts
-
-
-# ---------------------------------------------------------------- endings
-
-
-@pytest.mark.parametrize("n,k", VALID)
-def test_games_end_as_soon_as_a_team_has_won(n, k):
-    """Every step: the game is over exactly when a team has won, winners get
-    +10 and losers -10 at that step, and nothing is paid otherwise."""
-    rec = random_games(n, k)
-    live = rec["live"]
-    s, nxt = rec["state"], rec["next"]
-    won = _winner(nxt.alive, nxt.roles)
-    np.testing.assert_array_equal(rec["done"][live], (won >= 0)[live])
-    np.testing.assert_array_equal(nxt.game_winner[live], won[live])
-    np.testing.assert_array_equal(nxt.absorbing[live], np.broadcast_to(won[..., None] >= 0, nxt.absorbing.shape)[live])
-    team_won = np.where(nxt.roles == WEREWOLF, won[..., None] == 1, won[..., None] == 0)
-    expected = np.where((won >= 0)[..., None], np.where(team_won, 10.0, -10.0), 0.0)
-    np.testing.assert_array_equal(rec["reward"][live], expected[live])
-    np.testing.assert_array_equal(
-        rec["info"]["game_winner"][live], (team_won & (won >= 0)[..., None])[live]
+    role_oh = np.zeros(3)
+    role_oh[role] = 1
+    phase_oh = np.zeros(3)
+    phase_oh[int(s.phase)] = 1
+    day_oh = np.zeros(N)
+    day_oh[int(s.day)] = 1
+    deaths = np.zeros((n, D + N - 1))
+    revealed = np.zeros((n, 3) if env.reveal_roles else (0, 3))
+    seer = np.zeros((n, 2))
+    for p in range(n):
+        if 0 <= s.killed_day[p] < D:
+            deaths[rel(p), s.killed_day[p]] = 1
+        if 0 <= s.voted_out_day[p] < N - 1:
+            deaths[rel(p), D + s.voted_out_day[p]] = 1
+            if env.reveal_roles:
+                revealed[rel(p), s.roles[p]] = 1
+        if role == SEER and s.seer_results[p] == REPORT_HUMAN:
+            seer[rel(p), 0] = 1
+        if role == SEER and s.seer_results[p] == REPORT_WEREWOLF:
+            seer[rel(p), 1] = 1
+    pack = np.zeros((2, n) if env.num_werewolves > 1 else (0, n))
+    if env.num_werewolves > 1 and role == WEREWOLF:
+        for p in range(n):
+            if p != cp and s.roles[p] == WEREWOLF:
+                pack[0, rel(p)] = 1
+            if s.kill_votes[p] >= 0:
+                pack[1, rel(s.kill_votes[p])] += 1
+    claims = np.zeros((D, n, 2 * n))
+    first = np.zeros((D, n))
+    for d in range(D):
+        if s.first_speakers[d] >= 0:
+            first[d, rel(s.first_speakers[d])] = 1
+        for p in range(n):
+            if s.claim_kind[d, p] == REPORT_WEREWOLF:
+                claims[d, rel(p), rel(s.claim_target[d, p])] = 1
+            if s.claim_kind[d, p] == REPORT_HUMAN:
+                claims[d, rel(p), n + rel(s.claim_target[d, p])] = 1
+    ballot_days = D if env.visible_votes else N - 1
+    ballots = np.zeros((ballot_days, n, n))
+    for d in range(ballot_days):
+        for p in range(n):
+            if (env.visible_votes or d < s.day) and s.ballots[d, p] >= 0:
+                ballots[d, rel(p), rel(s.ballots[d, p])] = 1
+    fields = (
+        role_oh, phase_oh, day_oh, deaths, revealed, seer, pack, claims, first, ballots
     )
-    assert (_winner(s.alive, s.roles)[live] < 0).all()
-    # A team wins only after a night or a vote; every vote eliminates a player.
-    ends = rec["done"] & live
-    assert np.isin(s.phase[ends], [PHASE_NIGHT, PHASE_VOTE]).all()
-    last_vote = live & (s.phase == PHASE_VOTE) & (nxt.phase != PHASE_VOTE)
-    np.testing.assert_array_equal((s.alive & ~nxt.alive).sum(-1)[last_vote], 1)
+    return np.concatenate([x.reshape(-1) for x in fields]).astype(np.float32)
 
 
-def test_night_checks_for_a_human_win():
-    """If the night removes the last werewolf the humans win at once (only an
-    illegal action, the last werewolf attacking itself, gets there)."""
-    env = _env(6, 2)
-    state = crafted(
-        env, ROLES6, [1, 1, 1, 1, 1, 0], night_subphase=2, current_player_idx=1
+def reference_legal(s, env):
+    """The legal actions of rules.md from a (numpy) state."""
+    n = env.num_agents
+    m = n - 1
+    cp = int(s.current_player_idx)
+    role = s.roles[cp]
+    mask = np.zeros(3 * m + 1, bool)
+    for j in range(m):
+        p = (cp + 1 + j) % n
+        if s.phase == PHASE_NIGHT and role == SEER:
+            mask[j] = s.alive[p] and s.seer_results[p] == NO_REPORT
+        elif s.phase == PHASE_NIGHT:
+            mask[j] = s.alive[p] and s.roles[p] != WEREWOLF
+        elif s.phase == PHASE_VOTE:
+            mask[j] = s.alive[p]
+        elif role == SEER:
+            mask[m + j] = s.seer_results[p] == REPORT_WEREWOLF
+            mask[2 * m + j] = s.seer_results[p] == REPORT_HUMAN
+        else:
+            mask[m + j] = mask[2 * m + j] = True
+    mask[3 * m] = s.phase == PHASE_CLAIM
+    return mask
+
+
+# ------------------------------------------------------------------------ sizes
+
+
+@configs
+def test_sizes(config):
+    n, w, visible = config[:3]
+    env = _env(*config)
+    D, N, horizon = longest_game(w, n - w)
+    assert (env.num_days, env.num_nights) == (D, N) == (num_days(n, w), num_nights(n, w))
+    assert N in (D, D + 1)
+    assert env.num_actions == 3 * (n - 1) + 1 == env.action_space().n
+    assert env.obs_dim == env.observation_space().n == (
+        6 + N + n * (D + N - 1) + (3 * n if env.reveal_roles else 0)
+        + 2 * n + (2 * n if w > 1 else 0)
+        + 2 * n * n * D + n * D + n * n * (D if visible else N - 1)
     )
-    ns, _, reward, _, done, _ = env.step_env(jax.random.PRNGKey(1), state, 0)
-    assert bool(done) and int(ns.game_winner) == 0
-    np.testing.assert_array_equal(reward, [10, -10, 10, 10, 10, -10])
+    assert env.horizon == max_game_length(n, w) == horizon
+    _, obs = env.reset(jax.random.PRNGKey(0))
+    assert obs.shape == (env.obs_dim,) and obs.dtype == jnp.float32
 
 
-def test_night_kill_to_parity_wins_for_the_werewolves():
-    env = _env(6, 2)
-    state = crafted(
-        env,
-        ROLES6,
-        [1, 1, 1, 1, 0, 1],
-        night_subphase=3,
-        current_player_idx=5,
-        werewolf_targets=[0, -1],
-        doctor_target=3,
-    )
-    ns, _, reward, _, done, info = env.step_env(jax.random.PRNGKey(1), state, 1)
-    assert bool(done) and int(ns.game_winner) == 1
-    assert not bool(ns.alive[0])
-    np.testing.assert_array_equal(reward, [-10, 10, -10, -10, -10, 10])
-    np.testing.assert_array_equal(info["game_winner"], [0, 1, 0, 0, 0, 1])
+@pytest.mark.parametrize("n", ONE_WEREWOLF + [9, 10])
+def test_sizes_with_one_werewolf(n):
+    D, N = (n - 2) // 2, (n - 1) // 2
+    assert (num_days(n), num_nights(n)) == (D, N)
+    assert max_game_length(n) == 2 * N + sum(n - 2 * d + 1 for d in range(D))
 
 
-@functools.lru_cache(maxsize=None)
-def longest_game(n, k):
-    """The most steps any game can take, over every course of play: a search
-    over (living werewolves, doctor alive, seer alive, living villagers), each
-    night killing any living human or (with a living doctor) nobody, each vote
-    eliminating any living player."""
-
-    def won(w, d, s, v):
-        return w == 0 or w >= d + s + v
-
-    @functools.lru_cache(maxsize=None)
-    def night(w, d, s, v):
-        steps = d + s + w
-        outcomes = [(w, 0, s, v)] if d else []
-        outcomes += [(w, d, 0, v)] if s else []
-        outcomes += [(w, d, s, v - 1)] if v else []
-        if d:
-            outcomes.append((w, d, s, v))  # saved
-        return steps + max(0 if won(*o) else day(*o) for o in outcomes)
-
-    @functools.lru_cache(maxsize=None)
-    def day(w, d, s, v):
-        steps = 4 * (w + d + s + v)
-        outcomes = [(w - 1, d, s, v)]
-        outcomes += [(w, 0, s, v)] if d else []
-        outcomes += [(w, d, 0, v)] if s else []
-        outcomes += [(w, d, s, v - 1)] if v else []
-        return steps + max(0 if won(*o) else night(*o) for o in outcomes)
-
-    return night(k, 1, 1, n - 2 - k)
+def test_sizes_of_the_rules():
+    """The examples of rules.md."""
+    lengths = {
+        (6, 1): (2, 2, 16), (7, 1): (2, 3, 20), (6, 2): (2, 2, 18),
+        (7, 2): (2, 3, 22), (8, 2): (3, 3, 31), (10, 3): (4, 4, 50),
+    }
+    for (n, w), expected in lengths.items():
+        assert (num_days(n, w), num_nights(n, w), max_game_length(n, w)) == expected
+    obs_dims = {
+        (6, 1, False): 230, (6, 1, True): 266, (8, 2, False): 617, (8, 2, True): 681,
+        (8, 2, True, True): 705,
+    }
+    for config, expected in obs_dims.items():
+        assert _env(*config).obs_dim == expected
 
 
-@pytest.mark.parametrize("n,k", VALID)
-def test_no_game_reaches_the_horizon(n, k):
-    """No timeout can happen: the horizon is at least the longest possible
-    game (exhaustive search), and every random game ends with a winner within
-    it."""
-    env = _env(n, k)
-    assert env.horizon == max_game_length(n, k) == (n - 2) * (2 * n + k + 8)
-    assert longest_game(n, k) <= env.horizon
-    rec = random_games(n, k)  # asserts every game finishes within the horizon
-    length = rec["live"].sum(0)
-    assert length.max() <= longest_game(n, k)
-    final = rec["next"].game_winner[length - 1, np.arange(NUM_GAMES)]
-    assert (final >= 0).all()
-
-
-def test_long_random_play_has_no_timeout():
-    """50k random 8-player games, each played to the end: every one has a
-    winner within the horizon."""
-    env = _env()
-    B = 50_000
-
-    @jax.jit
-    def run(key):
-        k_reset, k_play = jax.random.split(key)
-        state, _ = jax.vmap(env.reset)(jax.random.split(k_reset, B))
-
-        def one(c, key_t):
-            s, length = c
-            k_a, k_s = jax.random.split(key_t)
-            avail = jax.vmap(env.get_avail_actions)(s)
-            a = jax.random.categorical(k_a, jnp.where(avail, 0.0, -jnp.inf), axis=-1)
-            ns, _, _, _, done, _ = jax.vmap(env.step_env)(jax.random.split(k_s, B), s, a)
-            ns = jax.tree_util.tree_map(
-                lambda new, old: jnp.where(s.done.reshape((B,) + (1,) * (new.ndim - 1)), old, new),
-                ns, s,
-            )
-            return (ns, length + ~s.done), None
-
-        (s, length), _ = jax.lax.scan(
-            one, (state, jnp.zeros(B, jnp.int32)), jax.random.split(k_play, env.horizon)
-        )
-        return s.done, s.game_winner, length
-
-    done, winner, length = _np(run(jax.random.PRNGKey(42)))
-    assert done.all() and (winner >= 0).all()
-    assert length.max() <= longest_game(8, 2) <= env.horizon
-
-
-# ---------------------------------------------------------------- set-up
-
-
-@pytest.mark.parametrize("n,k", VALID)
-def test_player_and_werewolf_counts(n, k):
-    env = _env(n, k)
-    dim = 9 + 6 * n + 5 * n * n
-    assert env.obs_dim == dim and env.num_actions == 3 * n + 2
-    states, obs = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(0), 200))
-    states = _np(states)
-    assert obs.shape == (200, dim)
-    counts = np.stack([(states.roles == r).sum(-1) for r in range(4)], -1)
-    np.testing.assert_array_equal(
-        counts, np.broadcast_to([n - 2 - k, k, 1, 1], counts.shape)
-    )
-    order_roles = np.take_along_axis(states.roles, states.night_order, -1)
-    np.testing.assert_array_equal(
-        order_roles, np.broadcast_to([DOCTOR, SEER] + [WEREWOLF] * k, order_roles.shape)
-    )
-    assert (
-        np.sort(states.night_order, -1)[:, 1:]
-        != np.sort(states.night_order, -1)[:, :-1]
-    ).all()
-
-
-def test_default_is_eight_players_two_werewolves():
+def test_default_is_six_players_one_werewolf_hidden_votes():
     env = make("werewolf")
-    assert env.num_agents == 8 and env.num_werewolves == 2
-    assert env.num_actions == 26 and env.obs_dim == 377 and env.horizon == 156
-    roles = np.asarray(env.reset(jax.random.PRNGKey(0))[0].roles)
-    assert sorted(roles.tolist()) == [VILLAGER] * 4 + [WEREWOLF] * 2 + [DOCTOR, SEER]
+    assert (env.num_agents, env.obs_dim, env.num_actions, env.horizon) == (6, 230, 16, 16)
+    assert (env.num_days, env.num_nights) == (2, 2)
+    assert env.num_werewolves == 1 and not env.visible_votes and not env.reveal_roles
 
 
-@pytest.mark.parametrize("n,k", [(5, 3), (6, 3), (4, 2), (6, 0)])
-def test_invalid_counts_raise(n, k):
+@pytest.mark.parametrize(
+    "n, w", [(0, 1), (1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (7, 3), (6, 0)]
+)
+def test_too_few_players_raise(n, w):
     with pytest.raises(ValueError):
-        _env(n, k)
+        make("werewolf", num_agents=n, num_werewolves=w)
 
 
-@pytest.mark.parametrize("n,k", [(8, 2), (7, 3), (9, 1)])
-def test_roles_start_and_night_order_are_uniform(n, k):
-    B = 20000
-    env = _env(n, k)
-    states, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(5), B))
-    states = _np(states)
-    expected = {VILLAGER: n - 2 - k, WEREWOLF: k, DOCTOR: 1, SEER: 1}
-    for role, count in expected.items():
-        p = count / n
-        freq = (states.roles == role).mean(0)
-        assert np.abs(freq - p).max() < 5 * np.sqrt(p * (1 - p) / B), (role, freq)
-    if k >= 2:
-        # The werewolf with the lower index acts first half of the time.
-        lower_first = (states.night_order[:, 2] < states.night_order[:, 3]).mean()
-        assert abs(lower_first - 0.5) < 5 * np.sqrt(0.25 / B), lower_first
-    p = 1 / n
-    freq = np.bincount(states.start_player_idx, minlength=n) / B
-    assert np.abs(freq - p).max() < 5 * np.sqrt(p * (1 - p) / B), freq
+@configs
+def test_deal_and_first_seat_are_uniform(config):
+    """The werewolves, one seer, the seer to act first; every seat is a
+    werewolf, the seer and the first seat equally often, and with one
+    werewolf every (werewolf, seer) seating."""
+    n, w = config[:2]
+    env = _env(*config)
+    B = 6000
+    states, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(3), B))
+    s = _np(states)
+    assert ((s.roles == WEREWOLF).sum(-1) == w).all()
+    assert ((s.roles == SEER).sum(-1) == 1).all()
+    assert ((s.roles == VILLAGER).sum(-1) == n - w - 1).all()
+    seer = (s.roles == SEER).argmax(-1)
+    np.testing.assert_array_equal(s.current_player_idx, seer)
+    assert (s.phase == PHASE_NIGHT).all() and (s.day == 0).all() and s.alive.all()
+    assert (s.kill_votes == -1).all()
+
+    def uniform(counts, p):
+        assert np.abs(counts / B - p).max() < 5 * np.sqrt(p * (1 - p) / B)
+
+    uniform((s.roles == WEREWOLF).sum(0), w / n)
+    uniform(np.bincount(seer, minlength=n), 1 / n)
+    uniform(np.bincount(s.start_player_idx, minlength=n), 1 / n)
+    if w == 1:
+        werewolf = (s.roles == WEREWOLF).argmax(-1)
+        pairs = np.bincount(werewolf * n + seer, minlength=n * n).reshape(n, n)
+        assert (np.diag(pairs) == 0).all()
+        uniform(pairs[~np.eye(n, dtype=bool)], 1 / (n * (n - 1)))
 
 
-# ---------------------------------------------------------------- seat symmetry
-
-ROTATED_FIELDS = {
-    # per-player arrays (claim targets, accusations and votes also hold
-    # player indices)
-    "roles",
-    "alive",
-    "seer_results",
-    "absorbing",
-    "claim_kind",
-    "claim_target",
-    "accusations",
-    "votes",
-    "last_votes",
-    # player indices
-    "night_order",
-    "doctor_target",
-    "seer_target",
-    "werewolf_targets",
-    "current_player_idx",
-    "start_player_idx",
-}
-OTHER_FIELDS = {
-    "phase",
-    "night_subphase",
-    "phase_progress",
-    "done",
-    "game_winner",
-    "timestep",
-}
+# ------------------------------------------------------------------ random play
 
 
-def rotate(s, k, n):
-    """Moves every player k seats on: per-player arrays roll by k and player
-    indices (>= 0) are shifted by k."""
-    roll = lambda x, axis=0: jnp.roll(x, k, axis=axis)
-    shift = lambda x: jnp.where(x >= 0, (x + k) % n, x)
-    return s.replace(
-        roles=roll(s.roles),
-        alive=roll(s.alive),
-        seer_results=roll(s.seer_results),
-        absorbing=roll(s.absorbing),
-        claim_kind=roll(s.claim_kind),
-        claim_target=shift(roll(s.claim_target)),
-        accusations=shift(roll(s.accusations, axis=1)),
-        votes=shift(roll(s.votes)),
-        last_votes=shift(roll(s.last_votes)),
-        night_order=shift(s.night_order),
-        doctor_target=shift(s.doctor_target),
-        seer_target=shift(s.seer_target),
-        werewolf_targets=shift(s.werewolf_targets),
-        current_player_idx=shift(s.current_player_idx),
-        start_player_idx=shift(s.start_player_idx),
-    )
+@configs
+def test_observation_and_legal_actions_match_the_rules(config):
+    env = _env(*config)
+    count = 0
+    for s, legal, _, ns, obs, _, done in live_steps(config):
+        np.testing.assert_array_equal(legal, reference_legal(s, env))
+        assert legal.any()
+        cp = s.current_player_idx
+        assert s.alive[cp]
+        if s.phase != PHASE_VOTE:
+            assert s.roles[cp] != VILLAGER
+        if not done:
+            np.testing.assert_array_equal(obs, reference_obs(ns, env))
+        count += 1
+    assert count > 5 * NUM_GAMES
+    state, obs = env.reset(jax.random.PRNGKey(5))
+    np.testing.assert_array_equal(np.asarray(obs), reference_obs(_np(state), env))
 
 
-@pytest.mark.parametrize("n,k", [(8, 2), (7, 3)])
-def test_seat_rotation_equivariance(n, k):
-    """Rotating every per-player field by k seats leaves the observation and
-    the legal actions unchanged, and step_env with the same action and key
-    gives the rotated next state and rewards."""
-    env = _env(n, k)
-    state_fields = set(env.reset(jax.random.PRNGKey(0))[0].__dataclass_fields__)
-    assert state_fields == ROTATED_FIELDS | OTHER_FIELDS
-    rec = random_games(n, k)
-    m = rec["live"]
-    states = _select(rec["state"], m)
-    actions = rec["action"][m]
-    num = len(actions)
-    shifts = np.arange(num) % (n - 1) + 1
-    keys = jax.random.split(jax.random.PRNGKey(7), num)
+@configs
+def test_no_legal_action_once_the_game_is_over(config):
+    env = _env(*config)
+    rec = random_games(config)
+    final = jax.tree_util.tree_map(lambda x: jnp.asarray(x[-1]), rec["next"])
+    assert np.asarray(final.done).all()
+    assert not np.asarray(jax.vmap(env.get_avail_actions)(final)).any()
 
-    def check(s, a, shift, key):
-        r = rotate(s, shift, n)
-        s1, o1, rew1, _, d1, info1 = env.step_env(key, s, a)
-        s2, o2, rew2, _, d2, info2 = env.step_env(key, r, a)
-        same_next = jax.tree_util.tree_map(
-            lambda x, y: jnp.all(x == y), rotate(s1, shift, n), s2
+
+@configs
+def test_effects_of_a_step(config):
+    """What a step changes, and nothing else."""
+    n = config[0]
+    for s, _, action, ns, _, _, done in live_steps(config):
+        cp = int(s.current_player_idx)
+        target = named_player(cp, action, n)
+        d = int(s.day)
+        werewolf = s.roles == WEREWOLF
+        exp = {
+            k: getattr(s, k).copy()
+            for k in (
+                "roles", "alive", "seer_results", "killed_day", "voted_out_day",
+                "claim_kind", "claim_target", "ballots", "kill_votes",
+            )
+        }
+        if s.phase == PHASE_NIGHT and s.roles[cp] == SEER:
+            exp["seer_results"][target] = (
+                REPORT_WEREWOLF if werewolf[target] else REPORT_HUMAN
+            )
+        elif s.phase == PHASE_NIGHT:
+            assert werewolf[cp] and not werewolf[target] and s.kill_votes[cp] == -1
+            exp["kill_votes"][cp] = target
+            if s.phase_progress + 1 == (s.alive & werewolf).sum():
+                counts = np.bincount(exp["kill_votes"][s.alive & werewolf], minlength=n)
+                (victim,) = np.flatnonzero(s.alive & ~ns.alive)
+                assert counts[victim] == counts.max()
+                exp["alive"][victim] = False
+                exp["killed_day"][victim] = d
+        elif s.phase == PHASE_CLAIM and target is not None:
+            m = n - 1
+            exp["claim_kind"][d, cp] = REPORT_WEREWOLF if action < 2 * m else REPORT_HUMAN
+            exp["claim_target"][d, cp] = target
+        elif s.phase == PHASE_VOTE:
+            exp["ballots"][d, cp] = target
+            if s.phase_progress + 1 == s.alive.sum():
+                counts = np.bincount(exp["ballots"][d][s.alive], minlength=n)
+                (out,) = np.flatnonzero(s.alive & ~ns.alive)
+                assert counts[out] == counts.max()
+                exp["alive"][out] = False
+                exp["voted_out_day"][out] = d
+                if not done:  # the next night
+                    exp["kill_votes"][:] = -1
+        for k, v in exp.items():
+            np.testing.assert_array_equal(getattr(ns, k), v, err_msg=k)
+        assert ns.timestep == s.timestep + 1
+        assert bool(ns.done) == done
+
+
+@configs
+def test_turn_order(config):
+    """Who acts after each step (rules.md, Phases and Turn order)."""
+    n = config[0]
+    for s, _, _, ns, _, _, done in live_steps(config):
+        if done:
+            continue
+        cp = int(s.current_player_idx)
+        werewolf = s.roles == WEREWOLF
+        seer = int(np.argmax(s.roles == SEER))
+        d = int(s.day)
+        claimer = werewolf.copy()
+        claimer[seer] = True
+        if s.phase == PHASE_NIGHT:
+            # the werewolves, in seat order from the night's reference seat
+            pack = [p for p in seat_order(int(s.start_player_idx), s.alive) if werewolf[p]]
+            if cp == seer:
+                assert s.phase_progress == 0
+                expected = (PHASE_NIGHT, d, pack[0])
+            else:
+                turn = pack.index(cp)
+                assert turn == s.phase_progress
+                if turn + 1 < len(pack):
+                    expected = (PHASE_NIGHT, d, pack[turn + 1])
+                else:
+                    first = seat_order(int(s.start_player_idx), ns.alive)[0]
+                    assert ns.first_speakers[d] == first == ns.start_player_idx
+                    claimers = [p for p in seat_order(first, ns.alive) if claimer[p]]
+                    expected = (PHASE_CLAIM, d, claimers[0])
+        elif s.phase == PHASE_CLAIM:
+            first = int(s.first_speakers[d])
+            claimers = [p for p in seat_order(first, s.alive) if claimer[p]]
+            turn = claimers.index(cp)
+            assert turn == s.phase_progress
+            if turn + 1 < len(claimers):
+                expected = (PHASE_CLAIM, d, claimers[turn + 1])
+            else:
+                expected = (PHASE_VOTE, d, first)
+        else:
+            first = int(s.first_speakers[d])
+            voters = seat_order(first, s.alive)
+            turn = voters.index(cp)
+            assert turn == s.phase_progress
+            if turn + 1 < len(voters):
+                expected = (PHASE_VOTE, d, voters[turn + 1])
+            else:
+                unchecked = [
+                    p
+                    for p in range(n)
+                    if ns.alive[p] and p != seer and ns.seer_results[p] == NO_REPORT
+                ]
+                reference = (first + 1) % n
+                pack = [p for p in seat_order(reference, ns.alive) if werewolf[p]]
+                actor = seer if ns.alive[seer] and unchecked else pack[0]
+                expected = (PHASE_NIGHT, d + 1, actor)
+                assert ns.start_player_idx == reference
+        assert (int(ns.phase), int(ns.day), int(ns.current_player_idx)) == expected
+
+
+@configs
+def test_games_end_as_soon_as_a_team_has_won(config):
+    """A game is over exactly when no werewolf is alive (the humans win) or
+    the living werewolves are at least as many as the living humans (the
+    werewolves win); the winners get +10 and the losers -10 on that step, 0
+    on every other; lengths are within the horizon and reach it, and so do
+    the days and nights."""
+    env = _env(*config)
+    rec = random_games(config, num_games=4000, seed=11)
+    lengths = rec["live"].sum(0)
+    assert lengths.max() == env.horizon and lengths.min() >= 3
+    days = rec["state"].day[rec["live"]]
+    in_day = rec["state"].phase[rec["live"]] != PHASE_NIGHT
+    assert days.max() == env.num_nights - 1
+    assert days[in_day].max() == env.num_days - 1
+    for s, _, _, ns, _, reward, done in live_steps(config):
+        werewolf = s.roles == WEREWOLF
+        werewolves = (ns.alive & werewolf).sum()
+        humans = (ns.alive & ~werewolf).sum()
+        assert not s.done
+        assert done == (werewolves == 0 or werewolves >= humans)
+        if done:
+            assert ns.game_winner == (1 if werewolves > 0 else 0)
+            np.testing.assert_array_equal(
+                reward, np.where(werewolf == (werewolves > 0), 10.0, -10.0)
+            )
+            assert ns.absorbing.all()
+        else:
+            assert ns.game_winner == -1 and not reward.any() and not ns.absorbing.any()
+
+
+@configs
+def test_random_play_village_win_rate(config):
+    """Uniformly random votes eliminate a uniformly random living player; with
+    one werewolf the village then wins with
+    1 - prod_d (1 - 1 / players alive on day d)."""
+    n, w = config[:2]
+    expected = village_win_probability(w, n - w)
+    if w == 1:
+        np.testing.assert_allclose(
+            expected, 1 - np.prod([1 - 1 / (n - 2 * d - 1) for d in range(num_days(n))])
         )
-        return dict(
-            obs=jnp.all(env.obs_from_state(s) == env.obs_from_state(r)),
-            avail=jnp.all(env.get_avail_actions(s) == env.get_avail_actions(r)),
-            next_state=jnp.all(jnp.stack(jax.tree_util.tree_leaves(same_next))),
-            next_obs=jnp.all(o1 == o2),
-            rewards=jnp.all(jnp.roll(rew1, shift) == rew2),
-            winner=jnp.all(
-                jnp.roll(info1["game_winner"], shift) == info2["game_winner"]
-            ),
-            done=d1 == d2,
-        )
-
-    ok = _np(jax.jit(jax.vmap(check))(states, actions, jnp.asarray(shifts), keys))
-    for name, v in ok.items():
-        assert v.all(), f"{name}: {np.mean(~v):.4f} of {num} states differ"
-    assert rec["done"][m].sum() > 100  # terminal steps are covered
-    for p in range(NUM_PHASES):
-        assert (states.phase == p).any()
+    roles, total = random_outcomes(config, num_games=20000, seed=7)
+    village = (total > 0)[roles == SEER]
+    assert abs(village.mean() - expected) < 5 * np.sqrt(expected * (1 - expected) / 20000)
+    if config == (6, 1, False):
+        np.testing.assert_allclose(expected, 7 / 15)
+    if config == (8, 2, False):
+        np.testing.assert_allclose(expected, 24 / 105)
 
 
 @functools.lru_cache(maxsize=None)
-def random_outcomes(n, k, num_games, seed):
+def random_outcomes(config, num_games, seed):
     """Roles and total rewards of num_games random games."""
-    env = _env(n, k)
+    env = _env(*config)
+    n = config[0]
     B = num_games
     state, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(seed), B))
 
@@ -900,68 +607,398 @@ def random_outcomes(n, k, num_games, seed):
     return np.asarray(state.roles), np.asarray(total)
 
 
-def test_win_rates_equal_across_indices():
-    """Random play: the win rate of each index, per role, is equal within
-    noise (the old night masks made a werewolf at index 0 win 81% vs 61%)."""
-    roles, total = random_outcomes(8, 2, num_games=20000, seed=11)
-    win = total > 0
-    for team in ("werewolf", "human"):
-        on_team = (roles == WEREWOLF) if team == "werewolf" else (roles != WEREWOLF)
-        games = on_team.sum(0)
-        rate = (win & on_team).sum(0) / games
-        pooled = (win & on_team).sum() / on_team.sum()
-        sigma = np.sqrt(pooled * (1 - pooled) / games)
-        assert (np.abs(rate - pooled) < 5 * sigma).all(), (team, rate, pooled)
+# ---------------------------------------------------------------- seat symmetry
 
 
-def uniform_elimination_village_win(n, k):
-    """Exact village win probability when every vote eliminates a uniformly
-    random living player and each night the werewolves' victim is a uniformly
-    random living human, saved with probability 1 / (living players) while the
-    doctor lives (it protects a uniformly random living player)."""
-    from fractions import Fraction
+def rotate(s, k, n):
+    """The same game with every player moved k seats on."""
 
-    @functools.lru_cache(maxsize=None)
-    def night(w, h, doc):
-        if w == 0:
-            return Fraction(1)
-        if w >= h:
-            return Fraction(0)
-        if not doc:
-            return day(w, h - 1, False)
-        save = Fraction(1, w + h)
-        killed = Fraction(1, h) * day(w, h - 1, False) + Fraction(h - 1, h) * day(
-            w, h - 1, True
+    def player(x):
+        return jnp.where(x >= 0, (x + k) % n, x)
+
+    return s.replace(
+        roles=jnp.roll(s.roles, k),
+        alive=jnp.roll(s.alive, k),
+        seer_results=jnp.roll(s.seer_results, k),
+        killed_day=jnp.roll(s.killed_day, k),
+        voted_out_day=jnp.roll(s.voted_out_day, k),
+        current_player_idx=player(s.current_player_idx),
+        start_player_idx=player(s.start_player_idx),
+        first_speakers=player(s.first_speakers),
+        claim_kind=jnp.roll(s.claim_kind, k, axis=1),
+        claim_target=jnp.roll(player(s.claim_target), k, axis=1),
+        ballots=jnp.roll(player(s.ballots), k, axis=1),
+        kill_votes=jnp.roll(player(s.kill_votes), k),
+    )
+
+
+@configs
+def test_seat_rotation_equivariance(config):
+    """Observations and legal actions name players relative to the player to
+    act, so moving everybody k seats on changes neither."""
+    n = config[0]
+    env = _env(*config)
+    rec = random_games(config)
+    T, B = rec["live"].shape
+    flat = jax.tree_util.tree_map(
+        lambda x: jnp.asarray(x.reshape((T * B,) + x.shape[2:])), rec["state"]
+    )
+    obs = jax.vmap(env.obs_from_state)(flat)
+    avail = jax.vmap(env.get_avail_actions)(flat)
+    for k in range(1, n):
+        moved = jax.vmap(lambda s: rotate(s, k, n))(flat)
+        np.testing.assert_array_equal(jax.vmap(env.obs_from_state)(moved), obs)
+        np.testing.assert_array_equal(jax.vmap(env.get_avail_actions)(moved), avail)
+
+
+# ------------------------------------------------------------- games by hand
+
+
+ROLES = [VILLAGER, WEREWOLF, SEER, VILLAGER, VILLAGER, VILLAGER]
+
+
+def _first_day(env):
+    """Seats: 1 the werewolf, 2 the seer. Night 0: the seer checks the
+    werewolf, the werewolf kills seat 4. Day 0 (first seat drawn: 4, dead, so
+    seat 5 speaks first): the werewolf reports the dead seat 4 a werewolf, the
+    seer reports the werewolf. Returns the state at the first vote."""
+    n, m = 6, 5
+    s = crafted(env, ROLES, start_player_idx=4)
+    legal = np.asarray(env.get_avail_actions(s))
+    np.testing.assert_array_equal(legal, [True] * m + [False] * (2 * m + 1))
+    s, *_ = _act(env, s, 2, offset(2, 1, n))
+    assert int(s.seer_results[1]) == REPORT_WEREWOLF and int(s.phase) == PHASE_NIGHT
+    # the werewolf may kill any other player
+    np.testing.assert_array_equal(
+        np.asarray(env.get_avail_actions(s)), [True] * m + [False] * (2 * m + 1)
+    )
+    s, *_ = _act(env, s, 1, offset(1, 4, n))
+    assert not bool(s.alive[4]) and int(s.killed_day[4]) == 0
+    assert int(s.phase) == PHASE_CLAIM and int(s.first_speakers[0]) == 5
+    # seat order from seat 5: the werewolf (1) claims before the seer (2);
+    # it may make any report, also about the dead seat 4
+    np.testing.assert_array_equal(
+        np.asarray(env.get_avail_actions(s)), [False] * m + [True] * (2 * m + 1)
+    )
+    s, *_ = _act(env, s, 1, m + offset(1, 4, n))
+    assert int(s.claim_kind[0, 1]) == REPORT_WEREWOLF and int(s.claim_target[0, 1]) == 4
+    # the seer has one result: its only report is "seat 1 is a werewolf"
+    legal = np.zeros(3 * m + 1, bool)
+    legal[[m + offset(2, 1, n), 3 * m]] = True
+    np.testing.assert_array_equal(np.asarray(env.get_avail_actions(s)), legal)
+    s, obs, *_ = _act(env, s, 2, m + offset(2, 1, n))
+    assert int(s.phase) == PHASE_VOTE and int(s.current_player_idx) == 5
+    return s, obs
+
+
+def _vote(env, s, ballots, key=0):
+    """The living players vote in seat order: ballots = {voter: voted for}."""
+    out = None
+    for voter in seat_order(int(s.start_player_idx), np.asarray(s.alive)):
+        # a voter may name any other living player and nothing else
+        legal = np.zeros(env.num_actions, bool)
+        for p in np.flatnonzero(np.asarray(s.alive)):
+            if p != voter:
+                legal[offset(voter, p, env.num_agents)] = True
+        np.testing.assert_array_equal(np.asarray(env.get_avail_actions(s)), legal)
+        out = _act(env, s, voter, offset(voter, ballots[voter], env.num_agents), key)
+        s = out[0]
+    return out
+
+
+def test_game_by_hand_the_village_wins():
+    env = _env()
+    s, obs = _first_day(env)
+    # the observation of seat 5 at its vote: a villager, vote phase, day 0
+    obs = np.asarray(obs)
+    np.testing.assert_array_equal(obs[:8], [1, 0, 0, 0, 0, 1, 1, 0])
+    deaths = obs[8:26].reshape(6, 3)
+    assert deaths.sum() == 1 and deaths[(4 - 5) % 6, 0] == 1  # seat 4, killed in night 0
+    assert not obs[26:38].any()  # a villager sees no seer results
+    claims = obs[38:182].reshape(2, 6, 12)
+    assert claims.sum() == 2
+    assert claims[0, (1 - 5) % 6, (4 - 5) % 6] == 1  # seat 1: "seat 4 is a werewolf"
+    assert claims[0, (2 - 5) % 6, (1 - 5) % 6] == 1  # seat 2: "seat 1 is a werewolf"
+    first = obs[182:194].reshape(2, 6)
+    assert first.sum() == 1 and first[0, 0] == 1  # itself
+    assert not obs[194:].any()  # no vote is over
+
+    s, obs, reward, absorbing, done, info = _vote(env, s, {5: 1, 0: 1, 1: 2, 2: 1, 3: 2})
+    assert bool(done) and int(s.game_winner) == 0 and bool(absorbing.all())
+    assert not bool(s.alive[1]) and int(s.voted_out_day[1]) == 0
+    np.testing.assert_array_equal(reward, [10, -10, 10, 10, 10, 10])
+    np.testing.assert_array_equal(info["game_winner"], [1, 0, 1, 1, 1, 1])
+    assert not np.asarray(env.get_avail_actions(s)).any()
+
+
+def test_game_by_hand_the_werewolf_survives():
+    env = _env()
+    n, m = 6, 5
+    s, _ = _first_day(env)
+    # ballots are hidden while the vote goes on
+    for voter, target in [(5, 3), (0, 3)]:
+        s, obs, *_ = _act(env, s, voter, offset(voter, target, n))
+        assert not np.asarray(obs)[194:].any()
+    s, *_ = _act(env, s, 1, offset(1, 3, n))
+    s, *_ = _act(env, s, 2, offset(2, 1, n))
+    s, obs, reward, _, done, _ = _act(env, s, 3, offset(3, 1, n))
+    # seat 3 is voted out with 3 votes to 2; night 1, the seer to act
+    assert not bool(done) and not reward.any()
+    assert not bool(s.alive[3]) and int(s.voted_out_day[3]) == 0
+    assert (int(s.phase), int(s.day), int(s.current_player_idx)) == (PHASE_NIGHT, 1, 2)
+    assert int(s.start_player_idx) == 0  # the seat after day 0's first speaker
+    obs = np.asarray(obs)
+    np.testing.assert_array_equal(obs[:8], [0, 0, 1, 1, 0, 0, 0, 1])
+    deaths = obs[8:26].reshape(6, 3)
+    assert deaths.sum() == 2 and deaths[(4 - 2) % 6, 0] == 1 and deaths[(3 - 2) % 6, 2] == 1
+    seer = obs[26:38].reshape(6, 2)
+    assert seer.sum() == 1 and seer[(1 - 2) % 6, 1] == 1
+    ballots = obs[194:].reshape(6, 6)
+    assert ballots.sum() == 5
+    for voter, target in [(5, 3), (0, 3), (1, 3), (2, 1), (3, 1)]:
+        assert ballots[(voter - 2) % 6, (target - 2) % 6] == 1
+    # the seer may check the living players it has not checked: seats 0 and 5
+    legal = np.zeros(3 * m + 1, bool)
+    legal[[offset(2, 0, n), offset(2, 5, n)]] = True
+    np.testing.assert_array_equal(np.asarray(env.get_avail_actions(s)), legal)
+    s, *_ = _act(env, s, 2, offset(2, 0, n))
+    assert int(s.seer_results[0]) == REPORT_HUMAN
+    # the werewolf kills the seer, which keeps what it has learned
+    s, *_ = _act(env, s, 1, offset(1, 2, n))
+    assert not bool(s.alive[2]) and int(s.killed_day[2]) == 1
+    # day 1: seat 0 speaks first, only the werewolf has a claim turn
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_CLAIM, 1)
+    assert int(s.first_speakers[1]) == 0
+    s, *_ = _act(env, s, 1, 3 * m)
+    assert not np.asarray(s.claim_kind[1]).any()
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_VOTE, 0)
+    # a three-way tie: every living player is eliminated about as often, and
+    # the game ends either way
+    outcomes = []
+    for key in range(300):
+        final, _, reward, _, done, _ = _vote(env, s, {0: 1, 1: 5, 5: 0}, key)
+        assert bool(done)
+        (out,) = np.flatnonzero(np.asarray(s.alive) & ~np.asarray(final.alive))
+        assert int(final.game_winner) == (0 if out == 1 else 1)
+        np.testing.assert_array_equal(
+            reward, [10, -10, 10, 10, 10, 10] if out == 1 else [-10, 10, -10, -10, -10, -10]
         )
-        return save * day(w, h, True) + (1 - save) * killed
-
-    @functools.lru_cache(maxsize=None)
-    def day(w, h, doc):
-        if w == 0:
-            return Fraction(1)
-        if w >= h:
-            return Fraction(0)
-        a = w + h
-        p = Fraction(w, a) * night(w - 1, h, doc)
-        if doc:
-            p += Fraction(1, a) * night(w, h - 1, False)
-        return p + Fraction(h - doc, a) * night(w, h - 1, doc)
-
-    return night(k, n - k, True)
+        outcomes.append(out)
+    counts = np.bincount(outcomes, minlength=n)
+    assert set(np.flatnonzero(counts)) == {0, 1, 5} and counts[[0, 1, 5]].min() > 60
 
 
-@pytest.mark.parametrize("n,k,expected", [(6, 2, 0.1297), (8, 2, 0.2215)])
-def test_random_play_village_win_rate(n, k, expected):
-    """Random voting eliminates a uniformly random living player (all players
-    are alike to random voters), so random play's village win rate is the
-    exact value of uniform elimination: 13.0% for 2 werewolves and 4 humans,
-    22.1% for 2 werewolves and 6 humans."""
-    p = float(uniform_elimination_village_win(n, k))
-    assert abs(p - expected) < 1e-4
-    roles, total = random_outcomes(n, k, num_games=20000, seed=11)
-    village = total[np.arange(len(roles)), np.argmax(roles != WEREWOLF, -1)] > 0
-    sigma = np.sqrt(p * (1 - p) / len(village))
-    assert abs(village.mean() - p) < 5 * sigma, (village.mean(), p)
+def test_game_by_hand_revealed_roles():
+    """reveal_roles: the role of a player voted out is shown from the next
+    step on, that of a player killed at night never."""
+    env = _env(reveal=True)
+    n = 6
+    assert env.obs_dim == 230 + 18
+    s, obs = _first_day(env)
+    assert not np.asarray(obs)[26:44].any()  # nobody has been voted out
+    for voter, target in [(5, 3), (0, 3), (1, 3), (2, 1)]:
+        s, *_ = _act(env, s, voter, offset(voter, target, n))
+    s, obs, *_ = _act(env, s, 3, offset(3, 1, n))
+    # seat 3, a villager, is voted out; the seer (seat 2) acts in night 1
+    assert int(s.voted_out_day[3]) == 0 and int(s.current_player_idx) == 2
+    obs = np.asarray(obs)
+    deaths = obs[8:26].reshape(6, 3)
+    assert deaths[(4 - 2) % 6, 0] == 1 and deaths[(3 - 2) % 6, 2] == 1
+    revealed = obs[26:44].reshape(6, 3)
+    assert revealed.sum() == 1 and revealed[(3 - 2) % 6, VILLAGER] == 1
+    seer = obs[44:56].reshape(6, 2)
+    assert seer.sum() == 1 and seer[(1 - 2) % 6, 1] == 1
+    # the rest of the observation is that of the game without revealed roles
+    hidden = _env()
+    np.testing.assert_array_equal(
+        np.delete(obs, np.arange(26, 44)), np.asarray(hidden.obs_from_state(s))
+    )
+    # the werewolf kills the seer: no role is shown for it
+    s, *_ = _act(env, s, 2, offset(2, 0, n))
+    s, obs, *_ = _act(env, s, 1, offset(1, 2, n))
+    revealed = np.asarray(obs)[26:44].reshape(6, 3)
+    assert revealed.sum() == 1 and revealed[(3 - 1) % 6, VILLAGER] == 1
+
+
+def test_game_by_hand_revealed_werewolf_and_seer():
+    """8 players, 2 werewolves: a werewolf and the seer are voted out and
+    shown as such to the next players to act."""
+    env = _env(8, 2, True, True)
+    n = 8
+    roles = [VILLAGER, WEREWOLF, SEER, VILLAGER, WEREWOLF, VILLAGER, VILLAGER, VILLAGER]
+    s = crafted(env, roles)
+    s = s.replace(
+        alive=s.alive.at[1].set(False).at[2].set(False).at[0].set(False),
+        voted_out_day=s.voted_out_day.at[1].set(0).at[2].set(1),
+        killed_day=s.killed_day.at[0].set(0),
+        day=jnp.int32(2),
+        phase=jnp.int32(PHASE_VOTE),
+        current_player_idx=jnp.int32(5),
+    )
+    obs = np.asarray(env.obs_from_state(s))
+    start = 9 + n * 5
+    revealed = obs[start : start + 3 * n].reshape(n, 3)
+    assert revealed.sum() == 2
+    assert revealed[(1 - 5) % n, WEREWOLF] == 1 and revealed[(2 - 5) % n, SEER] == 1
+    np.testing.assert_array_equal(obs, reference_obs(_np(s), env))
+
+
+def test_seer_gets_no_night_turn_without_somebody_to_check():
+    """7 players, last night: the seer has checked both other living players,
+    so the werewolf acts at once (and wins)."""
+    env = _env(7)
+    roles = [SEER, WEREWOLF, VILLAGER, VILLAGER, VILLAGER, VILLAGER, VILLAGER]
+    alive = [True, True, True, True, False, False, False]
+    results = [NO_REPORT, REPORT_WEREWOLF, REPORT_HUMAN, NO_REPORT, REPORT_HUMAN, 0, 0]
+    s = crafted(
+        env, roles, alive=alive, seer_results=results, phase=PHASE_VOTE, day=1,
+        current_player_idx=0, start_player_idx=0, first_speakers=[5, 0],
+        killed_day=[-1, -1, -1, -1, 0, 1, -1], voted_out_day=[-1, -1, -1, -1, -1, -1, 0],
+    )
+    s, *_ = _vote(env, s, {0: 3, 1: 3, 2: 3, 3: 1})
+    assert not bool(s.alive[3]) and not bool(s.done)
+    assert (int(s.phase), int(s.day), int(s.current_player_idx)) == (PHASE_NIGHT, 2, 1)
+    s, _, reward, _, done, _ = _act(env, s, 1, offset(1, 2, 7))
+    assert bool(done) and int(s.game_winner) == 1
+    np.testing.assert_array_equal(reward, [-10, 10, -10, -10, -10, -10, -10])
+
+
+# Seats: 1 and 4 the werewolves, 2 the seer
+PACK_ROLES = [VILLAGER, WEREWOLF, SEER, VILLAGER, WEREWOLF, VILLAGER, VILLAGER, VILLAGER]
+
+
+def test_game_by_hand_two_werewolves_visible_votes():
+    """8 players, 2 werewolves, visible votes. The werewolves name the kill
+    in turn and see each other and each other's names; a later voter sees the
+    earlier ballots; a vote that removes one werewolf does not end the game;
+    the last werewolf acts alone."""
+    env = _env(8, 2, True)
+    n, m = 8, 7
+    # layout: role 0:3, phase 3:6, day 6:9, deaths 9:49, seer 49:65,
+    # other werewolves 65:73, kill names 73:81, claims 81:465, first speakers
+    # 465:489, ballots 489:681
+    assert env.obs_dim == 681
+    s = crafted(env, PACK_ROLES, start_player_idx=6)
+    s, obs, *_ = _act(env, s, 2, offset(2, 1, n))
+    # the werewolves act in seat order from seat 6: seat 1, then seat 4
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_NIGHT, 1)
+    obs = np.asarray(obs)
+    np.testing.assert_array_equal(obs[:9], [0, 1, 0, 1, 0, 0, 1, 0, 0])
+    pack = obs[65:81].reshape(2, 8)
+    assert pack[0].sum() == 1 and pack[0, (4 - 1) % 8] == 1  # its partner
+    assert not pack[1].any()  # nobody has been named yet
+    # it may name any human, not its partner
+    legal = np.zeros(3 * m + 1, bool)
+    legal[[offset(1, p, n) for p in (0, 2, 3, 5, 6, 7)]] = True
+    np.testing.assert_array_equal(np.asarray(env.get_avail_actions(s)), legal)
+    s, obs, *_ = _act(env, s, 1, offset(1, 5, n))
+    assert bool(s.alive.all()) and int(s.kill_votes[1]) == 5
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_NIGHT, 4)
+    pack = np.asarray(obs)[65:81].reshape(2, 8)
+    assert pack[0].sum() == 1 and pack[0, (1 - 4) % 8] == 1
+    assert pack[1].sum() == 1 and pack[1, (5 - 4) % 8] == 1  # seat 1 named seat 5
+
+    # a split: each of the two named players dies about as often
+    victims = []
+    for key in range(200):
+        t, *_ = _act(env, s, 4, offset(4, 0, n), key)
+        (victim,) = np.flatnonzero(~np.asarray(t.alive))
+        victims.append(victim)
+    counts = np.bincount(victims, minlength=n)
+    assert set(np.flatnonzero(counts)) == {0, 5} and counts[[0, 5]].min() > 60
+
+    # they agree on seat 5. Day 0: seat 6 speaks first; the claim turns go to
+    # seats 1, 2 and 4
+    s, obs, *_ = _act(env, s, 4, offset(4, 5, n))
+    assert not bool(s.alive[5]) and int(s.killed_day[5]) == 0
+    assert int(s.first_speakers[0]) == 6
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_CLAIM, 1)
+    pack = np.asarray(obs)[65:81].reshape(2, 8)
+    assert pack[1].sum() == 2 and pack[1, (5 - 1) % 8] == 2  # both named seat 5
+    # a werewolf may make any report, also about its partner
+    np.testing.assert_array_equal(
+        np.asarray(env.get_avail_actions(s)), [False] * m + [True] * (2 * m + 1)
+    )
+    s, *_ = _act(env, s, 1, 2 * m + offset(1, 4, n))  # "seat 4 is not a werewolf"
+    assert int(s.current_player_idx) == 2
+    s, obs, *_ = _act(env, s, 2, m + offset(2, 1, n))  # "seat 1 is a werewolf"
+    assert int(s.current_player_idx) == 4
+    obs = np.asarray(obs)
+    assert not obs[49:65].any()  # a werewolf sees no seer results
+    s, obs, *_ = _act(env, s, 4, m + offset(4, 1, n))  # its partner "a werewolf"
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_VOTE, 6)
+    obs = np.asarray(obs)
+    assert not obs[65:81].any()  # a villager sees nothing of the pack
+    claims = obs[81:465].reshape(3, 8, 16)
+    assert claims.sum() == 3
+    assert claims[0, (1 - 6) % 8, 8 + (4 - 6) % 8] == 1
+    assert claims[0, (2 - 6) % 8, (1 - 6) % 8] == 1
+    assert claims[0, (4 - 6) % 8, (1 - 6) % 8] == 1
+    assert not obs[489:].any()
+
+    # the vote, from seat 6: every voter sees the ballots cast before its own
+    votes = [(6, 1), (7, 3), (0, 1), (1, 3), (2, 1), (3, 1), (4, 3)]
+    for i, (voter, target) in enumerate(votes):
+        ballots = np.asarray(env.obs_from_state(s))[489:].reshape(3, 8, 8)
+        assert ballots.sum() == i and not ballots[1:].any()
+        for earlier, named in votes[:i]:
+            assert ballots[0, (earlier - voter) % 8, (named - voter) % 8] == 1
+        s, obs, reward, _, done, _ = _act(env, s, voter, offset(voter, target, n))
+    # seat 1, a werewolf, is voted out 4 to 3: the game goes on with one
+    assert not bool(done) and not reward.any()
+    assert not bool(s.alive[1]) and int(s.voted_out_day[1]) == 0
+    assert (int(s.phase), int(s.day), int(s.current_player_idx)) == (PHASE_NIGHT, 1, 2)
+    assert int(s.start_player_idx) == 7 and (np.asarray(s.kill_votes) == -1).all()
+    ballots = np.asarray(obs)[489:].reshape(3, 8, 8)
+    assert ballots.sum() == 7  # the vote that is over stays on the record
+
+    # night 1: the seer finds seat 4; the last werewolf kills it on its own
+    s, obs, *_ = _act(env, s, 2, offset(2, 4, n))
+    assert int(s.seer_results[4]) == REPORT_WEREWOLF and int(s.current_player_idx) == 4
+    pack = np.asarray(obs)[65:81].reshape(2, 8)
+    assert pack[0].sum() == 1 and pack[0, (1 - 4) % 8] == 1  # its dead partner
+    assert not pack[1].any()  # the names of night 0 are gone
+    s, *_ = _act(env, s, 4, offset(4, 2, n))
+    assert not bool(s.alive[2]) and int(s.killed_day[2]) == 1
+    # day 1: seat 7 speaks first; only the werewolf has a claim turn
+    assert int(s.first_speakers[1]) == 7
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_CLAIM, 4)
+    s, *_ = _act(env, s, 4, m + offset(4, 0, n))
+    assert (int(s.phase), int(s.current_player_idx)) == (PHASE_VOTE, 7)
+    s, _, reward, absorbing, done, info = _vote(env, s, {7: 0, 0: 4, 3: 4, 4: 0, 6: 4})
+    assert bool(done) and int(s.game_winner) == 0 and bool(absorbing.all())
+    np.testing.assert_array_equal(reward, [10, -10, 10, 10, -10, 10, 10, 10])
+    np.testing.assert_array_equal(info["game_winner"], [1, 0, 1, 1, 0, 1, 1, 1])
+
+
+def test_two_werewolves_win_at_parity():
+    """8 players: two werewolves and three humans after night 1; a human is
+    voted out and the werewolves, as many as the humans, win at once."""
+    env = _env(8, 2, False)
+    alive = [True, True, True, True, True, False, False, False]
+    s = crafted(
+        env, PACK_ROLES, alive=alive, phase=PHASE_VOTE, day=1, current_player_idx=0,
+        start_player_idx=0, first_speakers=[6, 0, -1],
+        killed_day=[-1, -1, -1, -1, -1, 0, -1, 1], voted_out_day=[-1] * 6 + [0, -1],
+    )
+    s, _, reward, _, done, _ = _vote(env, s, {0: 1, 1: 3, 2: 1, 3: 4, 4: 3})
+    # seats 1 and 3 have two votes each: either a werewolf goes and the game
+    # goes on, or a human goes and the werewolves win
+    out = int(np.flatnonzero(np.asarray(alive) & ~np.asarray(s.alive))[0])
+    assert out in (1, 3)
+    if out == 3:
+        assert bool(done) and int(s.game_winner) == 1
+        np.testing.assert_array_equal(reward, [-10, 10, -10, -10, 10, -10, -10, -10])
+    else:
+        assert not bool(done) and int(s.phase) == PHASE_NIGHT and int(s.day) == 2
+    s = crafted(
+        env, PACK_ROLES, alive=alive, phase=PHASE_VOTE, day=1, current_player_idx=0,
+        start_player_idx=0, first_speakers=[6, 0, -1],
+        killed_day=[-1, -1, -1, -1, -1, 0, -1, 1], voted_out_day=[-1] * 6 + [0, -1],
+    )
+    s, _, reward, _, done, _ = _vote(env, s, {0: 3, 1: 3, 2: 1, 3: 4, 4: 3})
+    assert bool(done) and int(s.game_winner) == 1 and not bool(s.alive[3])
+    np.testing.assert_array_equal(reward, [-10, 10, -10, -10, 10, -10, -10, -10])
 
 
 # ---------------------------------------------------------------- training code
@@ -1179,18 +1216,28 @@ def test_per_player_q_lambda_matches_brute_force(case):
         np.testing.assert_allclose(targets, ref, rtol=0, atol=tol)
 
 
-def test_team_evaluation_matches_random_play():
+@pytest.mark.parametrize("config", [(6, 1, False), (8, 2, True)], ids=str)
+def test_team_evaluation_matches_random_play(config):
     """A uniformly random learner controlling one team against random
     opponents, the werewolves and the humans alternating over the games, wins
     as often as random play does, as the werewolves and as the humans; every
     game has a winner within the horizon, so there are no draws and the return
     is 10 per win and -10 per loss."""
     sc = _selfplay_common()
-    roles, total = random_outcomes(8, 2, num_games=20000, seed=11)
+    n, werewolves, visible = config
+    roles, total = random_outcomes(config, num_games=20000, seed=11)
     ww = roles == WEREWOLF
     p_ww = (total > 0)[ww].mean()
     p_human = (total > 0)[~ww].mean()
-    game = sc.werewolf_game({"env_kwargs": {"num_agents": 8, "num_werewolves": 2}})
+    game = sc.werewolf_game(
+        {
+            "env_kwargs": {
+                "num_agents": n,
+                "num_werewolves": werewolves,
+                "visible_votes": visible,
+            }
+        }
+    )
 
     num_games = 6000
     res = _np(

@@ -73,7 +73,7 @@ GAMES = {
 }
 PAIRS = [(g, a) for g in GAMES for a in ALGOS]
 U, ENVS = 5, 8  # updates (half after 2), envs
-# env steps per update: Werewolf games take up to ~130 steps
+# env steps per update: Werewolf games take up to 16 steps
 STEPS = {"werewolf": 32}
 BLUFF_HORIZON = 12  # cuts off every Bluff game, in training and evaluation
 COMPARE_UPDATES = {0, 2, 4}  # compare_interval 2 and the last update
@@ -321,7 +321,7 @@ def test_evaluation_seats():
         )
         np.testing.assert_allclose(np.asarray(games.returns).sum(-1), 0.0, atol=1e-5)
 
-    ww = SC.werewolf_game({"env_kwargs": {"num_agents": 8, "num_werewolves": 2}})
+    ww = SC.werewolf_game({"env_kwargs": {"num_agents": 6}})
     metrics = jax.jit(lambda r: ww.vs_random(SC._act_random, None, 16, r))(rng)
     assert float(metrics["learner_werewolf_frac_vs_random"]) == 0.5
     assert float(metrics["draw_rate_vs_random"]) == 0.0
@@ -345,7 +345,7 @@ def test_random_first_player(game):
     env = _env(game)
     states, _ = jax.vmap(env.reset)(jax.random.split(jax.random.PRNGKey(0), 256))
     first = np.asarray(states.current_player_idx)
-    if game == "werewolf":  # the first to act is the doctor, dealt at random
+    if game == "werewolf":  # the first to act is the seer, dealt at random
         assert len(set(first)) == env.num_agents
     else:
         assert set(first) == set(range(env.num_agents))

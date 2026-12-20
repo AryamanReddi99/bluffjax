@@ -48,7 +48,7 @@ max_vmap_instances: 24  # instances per program; more run as consecutive chunks
 sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1, else float32
 
 # Evaluation against random (*_vs_random metrics): the average policy (and the
-# BR, *_br_vs_random) plays every player of one team (the werewolves or the
+# BR, *_br_vs_random) plays every player of one team (the werewolf or the
 # village) in compare_episodes complete games against uniformly random legal
 # play in the other, the team alternating over the games, every compare_interval
 # updates and after the last one (selfplay_common.werewolf_vs_random)
@@ -60,8 +60,10 @@ env_name: werewolf
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 8
-  num_werewolves: 2
+  num_agents: 6
+  num_werewolves: 1
+  visible_votes: false  # true: every ballot is public as soon as it is cast
+  reveal_roles: false  # true: the role of a player voted out is public
 
 # wandb
 project: bluffjax

@@ -15,9 +15,9 @@ lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps
 gamma: 1.0  # undiscounted, as in the NFSP paper
 gae_lambda: 0.7999999999999998
 clip_eps: 0.1
-# 0.2 x 9.61: the std of one player's (its team's) return per game
-# under uniformly random play (20,000 games)
-vf_clip: 1.9
+# 0.2 x 9.98: the std of one player's (its team's) return per game
+# under uniformly random play (the werewolf wins 8 games in 15)
+vf_clip: 2.0
 ent_coef: 0.1
 # entropy coefficient: ent_coef until ent_decay_start x the updates, then
 # linear to ent_coef * ent_final_frac at the last update (1.0: constant)
@@ -54,7 +54,7 @@ max_vmap_instances: 24  # instances per program; more run as consecutive chunks
 sl_obs_dtype: bool  # the reservoir's observations: bool if every feature is 0/1, else float32
 
 # Evaluation against random (*_vs_random metrics): the average policy (and the
-# BR, *_br_vs_random) plays every player of one team (the werewolves or the
+# BR, *_br_vs_random) plays every player of one team (the werewolf or the
 # village) in compare_episodes complete games against uniformly random legal
 # play in the other, the team alternating over the games, every compare_interval
 # updates and after the last one (selfplay_common.werewolf_vs_random)
@@ -66,8 +66,10 @@ env_name: werewolf
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 8
-  num_werewolves: 2
+  num_agents: 6
+  num_werewolves: 1
+  visible_votes: false  # true: every ballot is public as soon as it is cast
+  reveal_roles: false  # true: the role of a player voted out is public
 
 # wandb
 project: bluffjax

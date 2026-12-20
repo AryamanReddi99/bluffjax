@@ -478,7 +478,7 @@ TINY = dict(
     policy_network_layers=[16],
     wandb=False,
 )
-# Werewolf: games of ~66 steps end within the tiny run
+# Werewolf: games of up to 16 steps end within the tiny run
 TINY_STEPS = {"werewolf": 40}
 # env settings that keep a tiny CPU run small, or exercise a feature
 TINY_ENV = {

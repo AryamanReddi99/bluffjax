@@ -4,16 +4,18 @@
 # batch_size = 256 fresh episodes per learner step; here num_envs x
 # num_steps_per_env_per_update transitions per learner step, in episodes that
 # run across steps.
-# A self-play game lasts 66 steps on average (measured at 1e7 env steps; 256
-# games: ~16900 transitions). The window holds the horizon - 1 = 155 steps before the new
-# ones, so the new steps are a whole horizon (the window is at most twice the
-# new steps): 108 envs x 156 steps = 16848 transitions per learner step;
-# 59000 learner steps = 1e9 env steps.
+# A game lasts 13.5 steps on average (256 games: ~3460 transitions). The
+# window holds the horizon - 1 = 15 steps before the new ones, so the new steps
+# are a whole horizon (the window is at most twice the new steps): 216 envs x
+# 16 steps = 3456 transitions per learner step; 289000 learner steps = 1e9 env
+# steps. For another game size keep the same proportions, e.g. 8 players with
+# 2 werewolves (horizon 31, 25 steps a game): num_envs=206
+# num_steps_per_env_per_update=31 num_update_steps=156500.
 # The method's settings are the frozen tuning configuration
 # (bluffjax/benchmarking/tuning/frozen.json: config 0, these defaults).
-num_update_steps: 59000  # learner steps; the half/ checkpoint after 29500
-num_envs: 108
-num_steps_per_env_per_update: 156
+num_update_steps: 289000  # learner steps; the half/ checkpoint after 144500
+num_envs: 216
+num_steps_per_env_per_update: 16
 
 policy_network_layers: [256, 256]
 learning_rate: 5.0e-05
@@ -43,8 +45,10 @@ env_name: werewolf
 seed: 0
 num_seeds: 3
 env_kwargs:
-  num_agents: 8
-  num_werewolves: 2
+  num_agents: 6
+  num_werewolves: 1
+  visible_votes: false  # true: every ballot is public as soon as it is cast
+  reveal_roles: false  # true: the role of a player voted out is public
 
 # wandb
 project: bluffjax
