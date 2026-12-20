@@ -1,0 +1,1 @@
+python -m bluffjax.examples.head_to_head.evaluate /home/reddi/dmlr-work/werewolf6/final/full_8p2w_visible_reveal/out/plan/h2h/werewolf.json /home/reddi/dmlr-work/werewolf6/final/full_8p2w_visible_reveal/out/h2h/werewolf --deals 1000

@@ -1,0 +1,36 @@
+{
+ "game": "werewolf",
+ "env_kwargs": {
+  "num_agents": 8,
+  "num_werewolves": 2,
+  "visible_votes": true,
+  "reveal_roles": true
+ },
+ "runs": {
+  "PPO-NFSP": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/ppo_nfsp/job_289173_0/werewolf_ppo_nfsp_2026-12-16_21-15-21",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/ppo_nfsp/job_289442_0/werewolf_ppo_nfsp_2026-12-17_10-52-32"
+  ],
+  "PQN-NFSP": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/pqn_nfsp/job_289175_0/werewolf_pqn_nfsp_2026-12-16_21-15-44",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/pqn_nfsp/job_289443_0/werewolf_pqn_nfsp_2026-12-17_10-53-33"
+  ],
+  "PPO": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/ppo/job_289170_0/werewolf_ppo_2026-12-16_21-14-48",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/ppo/job_289439_0/werewolf_ppo_2026-12-17_10-51-32"
+  ],
+  "PQN": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/pqn/job_289171_0/werewolf_pqn_2026-12-16_21-14-48",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/pqn/job_289440_0/werewolf_pqn_2026-12-17_10-51-58"
+  ],
+  "MMD": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/mmd/job_289172_0/werewolf_mmd_2026-12-16_21-15-21",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/mmd/job_289441_0/werewolf_mmd_2026-12-17_10-52-28"
+  ],
+  "R-NaD": [
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal/rnad/job_289174_0/werewolf_rnad_2026-12-16_21-15-33",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s1/rnad/job_289444_0/werewolf_rnad_2026-12-17_10-52-49",
+   "/home/reddi/dmlr-work/werewolf6/runs/full_8p2w_visible_reveal_s2/rnad/job_289445_0/werewolf_rnad_2026-12-17_10-53-19"
+  ]
+ }
+}
