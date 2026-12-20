@@ -60,11 +60,14 @@ env_name: bluff
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 3
-  num_ranks: 13
+  num_agents: 4
+  num_ranks: 7  # 28 cards, 7 each
   num_suits: 4
   num_decks: 1
-  horizon: 500  # the env default (100) cuts off most games
+  # step limit: a game still going here is cut off and pays nothing (a
+  # truncation in training). Random play ends a game in 270 steps at the
+  # median, 592 at the 90th percentile; the env default (100) cuts most off
+  horizon: 5000
 
 # wandb
 project: bluffjax

@@ -49,9 +49,10 @@ env.step_env until done (the env's horizon is the only cut-off).
 Outcomes, from A's point of view: A's return is the mean over A's seats of
 their total env reward (a team is paid alike); win if it is positive, loss
 if negative, draw if zero. Two-player poker: chips, a draw is a split pot;
-Goofspiel: points (own minus the opponent's), a draw a tie; Bluff: +1 for
-emptying the hand first, -1 / (n - 1) if another player did, 0 (a draw) for
-a game cut off at the horizon; Kemps: the team's +1 / -1, 0 a draw (no
+Goofspiel: points (own minus the opponent's), a draw a tie; Bluff: 1 - n x
+the share of the cards left in hands that the seat holds when a player goes
+out (+1 for going out, 0, a draw, for an equal share), 0 (a draw) for a game
+cut off at the horizon; Kemps: the team's +1 / -1, 0 a draw (no
 call by the step limit); Werewolf: the team's +10 / -10 (always a winner).
 
 Statistics. A deal's value is the mean over its sides (the mirrored group,
@@ -187,7 +188,8 @@ GAMES: dict[str, GameSpec] = {
     "bluff": GameSpec(
         "Bluff",
         "bluff",
-        "env reward per game (+1 win, -1 / (n - 1) loss, 0 cut off at the horizon)",
+        "env reward per game (1 - n x the seat's share of the cards left in hands: "
+        "+1 going out, 0 an equal share or a game cut off at the horizon)",
         _seats,
         "n players: A in one seat and B in all the others, each deal played "
         "n times with A's seat rotated over every seat",

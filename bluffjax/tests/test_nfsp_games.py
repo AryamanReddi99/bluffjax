@@ -12,9 +12,9 @@ Werewolf):
   the learner plays every player of one team, the werewolves and the
   village alternating from a random start;
 - a uniformly random learner against random opponents gets the symmetric
-  values: as many wins as losses with two players, a third of the decided
-  three-player Bluff games, a mean return of 0 in the zero-sum games
-  (poker);
+  values: as many wins as losses with two players, a third to two thirds
+  of the decided three-player Bluff games, a mean return of 0 in the
+  zero-sum games (poker);
 - a rate with no games behind it is NaN: the win rate of the decided games
   when every game is a draw, Werewolf's win rate as a team the learner
   didn't play.
@@ -177,9 +177,10 @@ def test_werewolf_learner_plays_one_team(sc, monkeypatch):
 def test_random_learner_against_random_is_symmetric(sc, monkeypatch, game, num_agents):
     """Uniformly random play against itself, the seats used equally: with two
     players a win of one seat is a loss of the other, so wins and losses are
-    equally likely; a decided Bluff game has one winner, so with three players
-    the learner wins a third of them; poker is zero-sum, so the mean return
-    is 0."""
+    equally likely; a three-player Bluff game leaves one or two players with
+    less than an equal share of the cards (a win), so the learner wins a
+    third to two thirds of the decided games; poker is zero-sum, so the mean
+    return is 0."""
     from bluffjax.examples.eval_common import eval_metrics
 
     kwargs = dict(ENV_KWARGS[game], num_agents=num_agents)
@@ -195,10 +196,11 @@ def test_random_learner_against_random_is_symmetric(sc, monkeypatch, game, num_a
     assert win + loss + draw == num_games
     if num_agents == 2:
         assert abs(win - loss) < 5 * np.sqrt(win + loss), (win, loss)
-        assert draw <= 0.05 * num_games  # Bluff: the horizon; poker: split pots
+        assert draw <= 0.05 * num_games  # Bluff: equal hands or the horizon; poker: split pots
     elif game == "bluff":
         rate = win / (win + loss)
-        assert abs(rate - 1 / 3) < 5 * np.sqrt(2 / 9 / (win + loss)), rate
+        slack = 5 * np.sqrt(0.25 / (win + loss))
+        assert 1 / 3 - slack < rate < 2 / 3 + slack, rate
     if game == "bluff":
         assert draw <= 0.05 * num_games
     else:

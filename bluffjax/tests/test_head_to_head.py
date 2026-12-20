@@ -9,9 +9,10 @@ Checked here:
 - routing and keys: A's and B's seats and the env keys of every game match
   a plain Python rollout of the same deal (A on the seat, team or role
   group of its side, B everywhere else);
-- Random vs Random: return 0 and win = loss within 4 SE (Bluff: a win a
-  third of the decided games), in each of the ten games, through the full
-  pipeline with the Heuristic;
+- Random vs Random: return 0 and win = loss within 4 SE (Bluff, one seat
+  against two: a win, holding less than an equal share of the cards at the
+  end, between a third and two thirds of the decided games), in each of the
+  ten games, through the full pipeline with the Heuristic;
 - exact vs sampled (Kuhn, Leduc, 4-card Goofspiel): checkpoints of every
   method (random-initialised networks in fake run directories, loaded by
   the adapters) agree with the exact expectations within sampling noise
@@ -184,8 +185,14 @@ def test_random_vs_random_is_symmetric(game):
     w, lo, d = rr["win"], rr["loss"], rr["draw"]
     assert w + lo + d == pytest.approx(1.0)
     n_decided = deals * len(result["sides"]) * (1 - d)
-    share = 1 / env_players(game) if game == "bluff" else 0.5  # A's share of the decided games
-    assert abs(w / (w + lo) - share) < 4 * np.sqrt(share * (1 - share) / n_decided)
+    if game == "bluff":
+        # Three like players, each with the same chance of a positive return;
+        # every game has one or two of them: a third to two thirds.
+        low, high = 1 / env_players(game), 1 - 1 / env_players(game)
+    else:
+        low = high = 0.5  # A's share of the decided games
+    slack = 4 * np.sqrt(0.25 / n_decided)
+    assert low - slack < w / (w + lo) < high + slack
     rows = [line for line in E.markdown(result).splitlines() if line.startswith("| Random |")]
     assert len(rows) == (3 if game == "werewolf" else 1)  # Werewolf: also by side
 

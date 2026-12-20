@@ -286,11 +286,13 @@ def seven_card_stud_game(config: dict) -> Game:
 
 def bluff_game(config: dict) -> Game:
     """Bluff: the learner in one seat against random in every other
-    (one_seat_vs_random: a win is emptying its hand first, +1, a loss
-    another player doing so, -1 / (num_agents - 1), a draw a game cut off
-    at the horizon, 0); the bluffjax/metrics/bluff.py metrics of every
-    rollout. Random play rarely finishes a game: set the horizon in
-    env_kwargs (the env default, 100, cuts off most games)."""
+    (one_seat_vs_random; the return is 1 - num_agents x the learner's share
+    of the cards left in hands when a player goes out, so a win is ending
+    with less than an equal share, +1 going out, and a draw exactly an equal
+    share or a game cut off at the step limit, which pays 0); the
+    bluffjax/metrics/bluff.py metrics of every rollout. Set the step limit
+    (horizon) in env_kwargs: the env default, 100, cuts off many games of
+    random play."""
     return _step_metrics_game("bluff", config, one_seat_vs_random)
 
 

@@ -10,7 +10,8 @@ shuffle and uniform start player give it. A player's information state is
 its own history: the env observation at each of its turns and the action it
 took, so the game has perfect recall even though one env observation alone
 does not (it does not show, for example, the cards the player picked for
-earlier claims). The horizon is part of the game: a truncated game pays 0.
+earlier claims). The step limit is part of the solved game: a game cut off
+there pays 0 to both players, as the env does.
 
 The game is solved twice, independently:
 - OpenSpiel's CFR+, whose average policy's NashConv must fall below a
@@ -466,9 +467,10 @@ def solve_cfr_plus(tree, iterations, report_every=None):
 # -----------------------------------------------------------------------------
 
 # The game of DEFAULT_PARAMS: ranks {A, B} with 2 cards each, so 2 cards per
-# hand and an empty pile at the start; a game truncated after 12 steps pays 0
-# to both. The value of moving first, exactly (the LP), is 2/3.
-FIRST_MOVER_VALUE = 2 / 3
+# hand and an empty pile at the start; the game is cut off after 12 steps
+# (both players then get 0). The value of moving first, exactly (the LP), is
+# 5/9.
+FIRST_MOVER_VALUE = 5 / 9
 ITERATIONS = 1000
 NASH_CONV_TOL = 2e-3
 
@@ -529,9 +531,10 @@ def test_heuristic_is_exploitable(solved):
         f"best-response value by [player][start player] {br}"
     )
     assert abs(pyspiel.nash_conv(game, python_game_policy(tree, probs)) - nash_conv) < 1e-9
-    # In self-play the first mover gets 1/3, half the game value 2/3. A best
-    # response to the heuristic always wins when moving first (+1) and gets
-    # the self-play -1/3 when moving second: it gains 1/3 per seat on average.
-    np.testing.assert_allclose(selfplay, [1 / 3, 1 / 3], atol=1e-9)
-    np.testing.assert_allclose(br, [[1, -1 / 3], [-1 / 3, 1]], atol=1e-9)
-    assert abs(nash_conv - 2 / 3) < 1e-9
+    # In self-play the first mover gets -1/3 (the game value is +3/7). A best
+    # response to the heuristic always goes out when moving first (+1 instead
+    # of -1/3) and gets the self-play +1/3 when moving second: it gains 2/3
+    # per seat on average.
+    np.testing.assert_allclose(selfplay, [-1 / 3, -1 / 3], atol=1e-9)
+    np.testing.assert_allclose(br, [[1, 1 / 3], [1 / 3, 1]], atol=1e-9)
+    assert abs(nash_conv - 4 / 3) < 1e-9

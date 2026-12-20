@@ -4,18 +4,16 @@
 # batch_size = 256 fresh episodes per learner step; here num_envs x
 # num_steps_per_env_per_update transitions per learner step, in episodes that
 # run across steps.
-# A self-play game lasts 460 steps on average (measured at 1e7 env steps; most
-# are cut off at the horizon, 500). The window holds the horizon - 1 steps
-# before the new ones, so with long games the new steps are a whole horizon (the
-# window is at most twice the new steps): 128 envs x 500 steps = 64000
-# transitions per learner step, ~140 self-play games (OpenSpiel: 256; fewer, for
-# GPU memory: 128 envs x 1000 steps runs out of memory on a 10 GB GPU with 3
-# seeds); 15600 learner steps = 1e9 env steps.
+# The window holds the horizon - 1 steps before the new ones, so the new steps
+# are a whole horizon (the window is at most twice the new steps): 8 envs x
+# 5000 steps = 40000 transitions per learner step, about 100 self-play games
+# (370 to 560 steps each over a 1e9-step run; OpenSpiel: 256 episodes); 25000
+# learner steps = 1e9 env steps.
 # The method's settings are the frozen tuning configuration
 # (bluffjax/benchmarking/tuning/frozen.json: config 0, these defaults).
-num_update_steps: 15600  # learner steps; the half/ checkpoint after 7800
-num_envs: 128
-num_steps_per_env_per_update: 500
+num_update_steps: 25000  # learner steps; the half/ checkpoint after 12500
+num_envs: 8
+num_steps_per_env_per_update: 5000
 
 policy_network_layers: [256, 256]
 learning_rate: 5.0e-05
@@ -45,11 +43,14 @@ env_name: bluff
 seed: 0
 num_seeds: 3
 env_kwargs:
-  num_agents: 3
-  num_ranks: 13
+  num_agents: 4
+  num_ranks: 7  # 28 cards, 7 each
   num_suits: 4
   num_decks: 1
-  horizon: 500  # the env default (100) cuts off most games
+  # step limit: a game still going here is cut off and pays nothing (a
+  # truncation in training). Random play ends a game in 270 steps at the
+  # median, 592 at the 90th percentile; the env default (100) cuts most off
+  horizon: 5000
 
 # wandb
 project: bluffjax

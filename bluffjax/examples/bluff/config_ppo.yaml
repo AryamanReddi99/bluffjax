@@ -1,7 +1,9 @@
 # Self-play PPO for Bluff (bluff_ppo.py).
 # The method's settings are the frozen tuning configuration
 # (bluffjax/benchmarking/tuning/frozen.json), the same in every
-# game but for vf_clip (set per game) and the env.
+# game but for vf_clip (set per game) and the env, and here gamma: 0.99 in
+# place of the frozen 0.96 (bluffjax/benchmarking/tuning/freeze.py,
+# GAME_OVERRIDES), because a game of Bluff lasts a hundred steps and more.
 # 1e9 env samples per seed; the half/ checkpoint is after half the updates.
 num_timesteps: 1000000000.0  # the half/ checkpoint is taken after half the updates
 num_envs: 1024
@@ -11,14 +13,12 @@ num_minibatches: 4
 
 lr: 0.000125
 lr_final_frac: 0.0  # linear decay to lr * lr_final_frac over all gradient steps
-gamma: 0.96
+gamma: 0.99
 gae_lambda: 0.9875
 clip_eps: 0.1
-# 0.2 x 0.707: the std of one player's return per game under uniformly
-# random play, over the 6,356 of 20,000 games that ended (+1 or -1/2). The
-# other 68% are cut off at the horizon, paying 0 with no known outcome (left
-# out of the loss); with them the std is 0.40
-vf_clip: 0.14
+# 0.2 x 0.79: the std of one player's return per game under uniformly
+# random play at this size (4 players, 7 ranks, step limit 5000)
+vf_clip: 0.16
 ent_coef: 0.16
 ent_final_frac: 1.0  # entropy coefficient decays linearly to ent_coef * ent_final_frac (1.0: constant)
 vf_coef: 0.5
@@ -44,11 +44,14 @@ env_name: bluff
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 3
-  num_ranks: 13
+  num_agents: 4
+  num_ranks: 7  # 28 cards, 7 each
   num_suits: 4
   num_decks: 1
-  horizon: 500  # the env default (100) cuts off most games
+  # step limit: a game still going here is cut off and pays nothing (a
+  # truncation in training). Random play ends a game in 270 steps at the
+  # median, 592 at the 90th percentile; the env default (100) cuts most off
+  horizon: 5000
 
 # wandb
 project: bluffjax

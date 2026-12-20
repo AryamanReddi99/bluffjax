@@ -4,7 +4,8 @@
 
 records configuration INDEX of METHOD (configs.json) with its score in
 frozen.json and writes its settings into every game's config_METHOD.yaml, so
-the per-game configs run the frozen configuration unchanged. Each setting
+the per-game configs run the frozen configuration unchanged but for
+GAME_OVERRIDES. Each setting
 replaces the value on its `key: value` line, keeping the line's comment. The
 seeds are not written (final runs pass seed=2000 num_seeds=10). A setting
 missing from a game's config must be evaluation-only (exact_eval_interval, in
@@ -26,6 +27,10 @@ GAMES = (
 )
 NOT_WRITTEN = ("seed", "num_seeds")
 EVALUATION_ONLY = ("exact_eval_interval",)
+# (method, game): settings the game's config runs in place of the frozen ones.
+# Bluff: a game lasts a hundred steps and more, so PPO's frozen discount of
+# 0.96 leaves little of the outcome in most of a game's steps.
+GAME_OVERRIDES = {("ppo", "bluff"): {"gamma": 0.99}}
 
 
 def frozen_settings(method: str, index: int) -> dict:
@@ -60,7 +65,7 @@ def write_configs(method: str, settings: dict) -> None:
         path = os.path.join(EXAMPLES, game, f"config_{method}.yaml")
         with open(path) as f:
             text = f.read()
-        for key, value in settings.items():
+        for key, value in {**settings, **GAME_OVERRIDES.get((method, game), {})}.items():
             new = set_value(text, key, value)
             if new is None:
                 if key not in EVALUATION_ONLY:

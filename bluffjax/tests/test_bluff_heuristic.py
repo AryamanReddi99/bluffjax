@@ -7,16 +7,16 @@ import numpy as np
 import pytest
 
 from bluffjax import make
-from bluffjax.agents.bluff_heuristic import CHALLENGE_ACTION, PASS_ACTION, make_policy
-from bluffjax.environments.bluff.bluff import CHALLENGE, CLAIM
+from bluffjax.agents.bluff_heuristic import make_policy
+from bluffjax.environments.bluff.bluff import CHALLENGE, PLAY
 
 KEY = jax.random.PRNGKey(0)
 
 
 def play_games(env, heuristic_seats, num_games, key):
     """Full games, heuristic in the given seats and uniform random elsewhere.
-    Returns the returns, whether each game ended (not cut off), and whether
-    every heuristic action was legal."""
+    Returns the returns, whether a player went out (the game did not end at
+    the step limit), and whether every heuristic action was legal."""
     policy = make_policy(env)
     seats = jnp.asarray(heuristic_seats)
 
@@ -41,7 +41,7 @@ def play_games(env, heuristic_seats, num_games, key):
             body,
             (key, state, obs, jnp.zeros(env.num_agents), jnp.array(True)),
         )
-        return ret, state.absorbing[0], legal
+        return ret, state.game_winner.any(), legal
 
     return jax.tree.map(
         np.asarray, jax.jit(jax.vmap(one))(jax.random.split(key, num_games))
@@ -49,8 +49,9 @@ def play_games(env, heuristic_seats, num_games, key):
 
 
 @pytest.mark.parametrize("num_agents", [2, 3])
-def test_actions_are_legal_in_every_phase(num_agents):
-    env = make("bluff", num_agents=num_agents, horizon=500)
+@pytest.mark.parametrize("repeat_rank", [False, True])
+def test_actions_are_legal_in_every_phase(num_agents, repeat_rank):
+    env = make("bluff", num_agents=num_agents, horizon=500, repeat_rank=repeat_rank)
     _, _, legal = play_games(env, [True] * num_agents, 64, KEY)
     assert legal.all()
 
@@ -63,6 +64,8 @@ def _challenge_state(env, own_of_claimed_rank, claim_size, claimant_cards_left):
     hands[1, 9] = 3
     hands[0, 2] = claimant_cards_left
     pile = env.cards_per_rank - hands.sum(0)
+    claim = np.zeros(env.num_ranks, np.float32)
+    claim[2] = claim_size  # a lie, of cards the pile has
     return state.replace(
         agent_hands=jnp.asarray(hands),
         agent_hand_sizes=jnp.asarray(hands.sum(1), jnp.int32),
@@ -72,6 +75,8 @@ def _challenge_state(env, own_of_claimed_rank, claim_size, claimant_cards_left):
         current_player_idx=jnp.int32(1),
         challenge_target_idx=jnp.int32(0),
         claim_size=jnp.int32(claim_size),
+        claim_hand=jnp.asarray(claim),
+        pile_own=jnp.asarray(np.stack([claim, np.zeros_like(claim)])),
         claim_rank=jnp.int32(5),
         current_rank=jnp.int32(5),
         has_current_rank=jnp.array(True),
@@ -82,56 +87,86 @@ def _challenge_state(env, own_of_claimed_rank, claim_size, claimant_cards_left):
 @pytest.mark.parametrize(
     "own,size,left,expected",
     [
-        (2, 3, 4, CHALLENGE_ACTION),  # 2 + 3 > 4 cards of a rank: a lie
-        (1, 3, 4, PASS_ACTION),  # 1 + 3 = 4: could be true
-        (0, 1, 0, CHALLENGE_ACTION),  # last card: challenge or lose
-        (1, 2, 1, PASS_ACTION),
+        (2, 3, 4, True),  # 2 + 3 > 4 cards of a rank: a lie
+        (1, 3, 4, False),  # 1 + 3 = 4: could be true
+        (0, 1, 0, True),  # last card: challenge or the claimant goes out
+        (1, 2, 1, False),
     ],
 )
 def test_challenge_rule(own, size, left, expected):
     env = make("bluff", num_agents=2, horizon=500)
     state = _challenge_state(env, own, size, left)
     action = make_policy(env)(KEY, env.obs_from_state(state), env.get_avail_actions(state))
-    assert int(action) == expected
+    assert int(action) == (env.challenge_action if expected else env.pass_action)
 
 
-def test_claims_what_it_holds():
-    """Holding three of the rank to claim, it claims three and plays them."""
-    env = make("bluff", num_agents=2, horizon=500)
+def _claim_state(env, own):
+    """Player 0 to claim rank 5 (not a free lead) holding `own` ({rank: cards})."""
     state, _ = env.reset(KEY)
     hands = np.zeros((2, env.num_ranks), np.float32)
-    hands[0, [5, 8]] = [3, 2]
+    for rank, cards in own.items():
+        hands[0, rank] = cards
     hands[1, 1] = 4
     pile = env.cards_per_rank - hands.sum(0)
-    state = state.replace(
+    return state.replace(
         agent_hands=jnp.asarray(hands),
         agent_hand_sizes=jnp.asarray(hands.sum(1), jnp.int32),
         pile_hand=jnp.asarray(pile),
         pile_size=jnp.int32(pile.sum()),
-        phase=jnp.int32(CLAIM),
+        phase=jnp.int32(PLAY),
         current_player_idx=jnp.int32(0),
         challenge_target_idx=jnp.int32(0),
+        claim_rank=jnp.int32(5),
         current_rank=jnp.int32(5),
         has_current_rank=jnp.array(True),
         free_lead=jnp.array(False),
     )
+
+
+def _build_claim(env, state):
+    """The heuristic's actions until its claim is complete, and the state."""
     policy = make_policy(env)
-    action = policy(KEY, env.obs_from_state(state), env.get_avail_actions(state))
-    assert int(action) == 2  # three cards
-    state, obs, *_ = env.step_env(KEY, state, action)
-    for _ in range(3):
+    obs, actions = env.obs_from_state(state), []
+    while int(state.phase) == PLAY:
         action = policy(KEY, obs, env.get_avail_actions(state))
-        assert int(action) == 0  # a card of the claimed rank
+        actions.append(int(action))
         state, obs, *_ = env.step_env(KEY, state, action)
-    assert int(state.phase) == CHALLENGE and float(state.pending_play_hand[5]) == 3
+    return actions, state
+
+
+def test_claims_what_it_holds():
+    """Holding three of the rank to claim, it puts the three down and stops."""
+    env = make("bluff", num_agents=2, horizon=500)
+    actions, state = _build_claim(env, _claim_state(env, {5: 3, 8: 2}))
+    assert actions == [env.play_action_start] * 3 + [env.stop_action]
+    assert int(state.phase) == CHALLENGE and int(state.claim_size) == 3
+    assert float(state.claim_hand[5]) == 3
+
+
+def test_all_four_need_no_stop():
+    """Its fourth card of the claimed rank completes the claim."""
+    env = make("bluff", num_agents=2, horizon=500)
+    actions, state = _build_claim(env, _claim_state(env, {5: 4, 8: 2}))
+    assert actions == [env.play_action_start] * 4
+    assert int(state.phase) == CHALLENGE and int(state.claim_size) == 4
+
+
+def test_bluffs_one_card_when_it_holds_none():
+    """Without the rank to claim: one card of the held rank furthest ahead
+    in the cycle (rank 3 is 11 ranks after 5, rank 8 only 3), then stop."""
+    env = make("bluff", num_agents=2, horizon=500)
+    actions, state = _build_claim(env, _claim_state(env, {3: 2, 8: 2}))
+    assert actions == [env.play_action_start + 11, env.stop_action]
+    assert int(state.claim_size) == 1 and float(state.claim_hand[3]) == 1
 
 
 @pytest.mark.parametrize("num_agents", [2, 3])
-def test_beats_random(num_agents):
-    """In seat 0 against random players it wins far more than its share, and
-    the game pays zero-sum rewards."""
-    env = make("bluff", num_agents=num_agents, horizon=500)
+@pytest.mark.parametrize("repeat_rank", [False, True])
+def test_beats_random(num_agents, repeat_rank):
+    """In seat 0 against random players it goes out far more than its share,
+    and the game pays zero-sum rewards."""
+    env = make("bluff", num_agents=num_agents, horizon=500, repeat_rank=repeat_rank)
     ret, ended, _ = play_games(env, [True] + [False] * (num_agents - 1), 400, KEY)
     np.testing.assert_allclose(ret.sum(1), 0.0, atol=1e-5)
-    assert (ret[:, 0] > 0).mean() > 0.85
+    assert (ret[:, 0] == 1).mean() > 0.85
     assert ended.mean() > 0.9

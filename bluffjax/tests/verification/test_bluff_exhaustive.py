@@ -10,17 +10,20 @@ matching the number of shuffles behind each deal. From every root the full
 tree of legal action sequences is walked breadth first, the JAX env (one
 vmapped step per tree level) and the reference in lockstep. At every node the
 player to act, the legal actions and the observation must agree exactly, and
-on every edge the rewards and the done / absorbing / truncated flags. As in
-test_bluff_reference.py, after an end with a winner only the empty
-legal-action mask is compared.
+so must each player's own cards in the pile, the cards it has seen enter the
+other hands and the cards put down since; on every edge the rewards and the
+done / absorbing / step-limit flags. As in test_bluff_reference.py, after the
+end of a game only the empty legal-action mask is compared.
 
 Every tiny configuration has cycles (a player caught lying takes the pile and
-the position can repeat), so no horizon makes truncation unreachable; the
-horizons are chosen so that both ends, a winner and a truncation, occur deep
+the position can repeat), so no step limit is out of reach; the limits are
+chosen so that both ends, a player going out and the step limit, occur deep
 in the tree. The walk also counts rule events and requires every rule to be
 exercised: free leads, forced next ranks, lies, caught lies, failed
-challenges, multi-card claims, winning on an unchallenged or a truthfully
-challenged last claim, being caught lying on the last cards, and truncation.
+challenges, multi-card claims, claims ended by a stop and by the last card,
+going out on an unchallenged or a truthfully challenged last claim, being
+caught lying on the last cards, the step limit, and a player having seen
+cards enter another hand, with and without cards put down since.
 """
 
 import collections
@@ -34,9 +37,9 @@ import pytest
 
 from bluffjax import make
 from bluffjax.tests.verification.references.bluff_reference import (
-    CHALLENGE,
     PHASE_CHALLENGE,
     PHASE_NAME_RANK,
+    MAX_CLAIM_SIZE,
     PHASE_PLAY,
     BluffReference,
 )
@@ -46,11 +49,15 @@ from bluffjax.tests.verification.references.bluff_reference import (
 # implementations change together.
 CONFIGS = [
     # 1 card each, 1 card left over in the pile
-    (dict(num_agents=2, num_decks=1, num_ranks=3, num_suits=1, horizon=20), 51384),
+    (dict(num_agents=2, num_decks=1, num_ranks=3, num_suits=1, horizon=20), 298380),
     # 2 cards each, multi-card claims
-    (dict(num_agents=2, num_decks=1, num_ranks=2, num_suits=2, horizon=16), 21154),
+    (dict(num_agents=2, num_decks=1, num_ranks=2, num_suits=2, horizon=16), 41786),
     # 3 players: challengers polled in turn, 1 card left over
-    (dict(num_agents=3, num_decks=1, num_ranks=2, num_suits=2, horizon=16), 5526),
+    (dict(num_agents=3, num_decks=1, num_ranks=2, num_suits=2, horizon=16), 14322),
+    # repeat_rank: every claim names its rank, the previous one or the one above
+    (dict(num_agents=2, num_decks=1, num_ranks=3, num_suits=1, horizon=16, repeat_rank=True), 40620),
+    (dict(num_agents=2, num_decks=1, num_ranks=2, num_suits=2, horizon=14, repeat_rank=True), 18266),
+    (dict(num_agents=3, num_decks=1, num_ranks=2, num_suits=2, horizon=14, repeat_rank=True), 7122),
 ]
 
 RULE_EVENTS = (
@@ -58,13 +65,20 @@ RULE_EVENTS = (
     "forced_next_rank",
     "lie_played",
     "multi_card_claim",
+    "claim_stopped",
+    "claim_ended_by_last_card",
     "caught_lie",
     "failed_challenge",
-    "win_unchallenged",
-    "win_challenged_truthful",
+    "out_unchallenged",
+    "out_challenged_truthful",
     "caught_on_last_cards",
-    "truncation",
+    "step_limit",
+    "known_cards",
+    "played_since",
 )
+# with repeat_rank: a claim that is not a free lead names the previous rank
+# or the one above
+REPEAT_RANK_EVENTS = ("rank_repeated", "rank_raised")
 
 
 def expected_deals(cfg):
@@ -134,22 +148,33 @@ def count_events(ref, action, events):
     """Rule events of taking `action` in `ref` (before the step is applied)."""
     if ref.phase == PHASE_CHALLENGE:
         empty = ref.hands[ref.claimant].sum() == 0
-        if action == CHALLENGE:
-            lie = ref.claimed_cards.sum() != ref.claimed_cards[ref.current_rank]
+        if action == ref.challenge_action:
+            lie = ref.claim_cards.sum() != ref.claim_cards[ref.current_rank]
             events["caught_lie" if lie else "failed_challenge"] += 1
             if empty:
-                events["caught_on_last_cards" if lie else "win_challenged_truthful"] += 1
+                events["caught_on_last_cards" if lie else "out_challenged_truthful"] += 1
         elif (ref.player + 1) % ref.num_agents == ref.claimant:
-            events["win_unchallenged" if empty else "forced_next_rank"] += 1
-    elif ref.phase == PHASE_PLAY and ref.picked.sum() + 1 == ref.claim_size:
-        picked = ref.picked.copy()
-        picked[ref._offset_to_rank(action)] += 1
-        if picked[ref.current_rank] != ref.claim_size:
-            events["lie_played"] += 1
-        if ref.claim_size > 1:
-            events["multi_card_claim"] += 1
+            events["out_unchallenged" if empty else "forced_next_rank"] += 1
+    elif ref.phase == PHASE_PLAY:
+        cards = ref.claim_cards.copy()
+        stop = action == ref.stop_action
+        if not stop:
+            cards[ref._offset_to_rank(action - ref.play_action_start)] += 1
+        last_card = not stop and ref.hands[ref.claimant].sum() == 1
+        if stop or last_card or cards.sum() == MAX_CLAIM_SIZE:
+            if cards[ref.current_rank] != cards.sum():
+                events["lie_played"] += 1
+            if cards.sum() > 1:
+                events["multi_card_claim"] += 1
+            if stop:
+                events["claim_stopped"] += 1
+            if last_card:
+                events["claim_ended_by_last_card"] += 1
     elif ref.phase == PHASE_NAME_RANK:
-        events["free_lead"] += 1
+        if ref.free_lead:
+            events["free_lead"] += 1
+        else:
+            events["rank_repeated" if action == ref.name_action_start else "rank_raised"] += 1
 
 
 def walk(cfg):
@@ -181,11 +206,15 @@ def walk(cfg):
         parents, actions, children, child_rewards = [], [], [], []
         for i, ref in enumerate(refs):
             np.testing.assert_array_equal(masks[i], ref.legal_actions())
-            if not ref.absorbing:
-                np.testing.assert_array_equal(obs[i], ref.observation())
-                assert int(players[i]) == ref.current_player()
+            for name, value in (("pile_own", ref.pile_own), ("known_cards", ref.known_cards)):
+                np.testing.assert_array_equal(getattr(states, name)[i], value, err_msg=name)
             if ref.done:
                 continue
+            np.testing.assert_array_equal(obs[i], ref.observation())
+            assert int(players[i]) == ref.current_player()
+            np.testing.assert_array_equal(states.played_since[i], ref.played_since)
+            events["known_cards"] += bool(ref.known_cards.any())
+            events["played_since"] += bool(ref.played_since.any())
             for a in np.flatnonzero(masks[i]):
                 count_events(ref, a, events)
                 child = copy.deepcopy(ref)
@@ -206,8 +235,8 @@ def walk(cfg):
             np.testing.assert_allclose(rewards[j], child_rewards[j], rtol=0, atol=1e-6)
             assert bool(done[j]) == child.done
             np.testing.assert_array_equal(absorbing[j], np.full(env.num_agents, child.absorbing))
-            assert bool(info["truncated"][j]) == child.truncated
-            events["truncation"] += child.truncated
+            assert bool(info["step_limit"][j]) == child.step_limit
+            events["step_limit"] += child.step_limit
         refs = children
     return nodes, events
 
@@ -215,11 +244,17 @@ def walk(cfg):
 @pytest.mark.parametrize(
     "config,expected_nodes",
     CONFIGS,
-    ids=[f"n{c['num_agents']}_r{c['num_ranks']}_s{c['num_suits']}_h{c['horizon']}" for c, _ in CONFIGS],
+    ids=[
+        f"n{c['num_agents']}_r{c['num_ranks']}_s{c['num_suits']}_h{c['horizon']}"
+        + ("_repeat" if "repeat_rank" in c else "")
+        for c, _ in CONFIGS
+    ],
 )
 def test_exhaustive_tree_matches_reference(config, expected_nodes):
     nodes, events = walk(config)
     print(f"{config}: {nodes} nodes, events {dict(events)}")
-    missing = [e for e in RULE_EVENTS if events[e] == 0]
+    wanted = RULE_EVENTS + (REPEAT_RANK_EVENTS if "repeat_rank" in config else ())
+    missing = [e for e in wanted if events[e] == 0]
+    assert all(events[e] == 0 for e in REPEAT_RANK_EVENTS) or "repeat_rank" in config
     assert not missing, missing
     assert nodes == expected_nodes

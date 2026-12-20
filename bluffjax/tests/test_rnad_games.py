@@ -399,8 +399,8 @@ def test_teams_are_the_envs(game):
             team_return.setdefault(int(teams[g, p]), set()).add(round(float(returns[g, p]), 5))
         assert all(len(v) == 1 for v in team_return.values()), (g, team_return)
         assert len(team_return) == num_teams
-        np.testing.assert_allclose(sum(v.pop() for v in team_return.values()), 0.0,
-                                   atol=1e-5)
+        first_of_team = [list(teams[g]).index(t) for t in team_return]
+        np.testing.assert_allclose(returns[g, first_of_team].sum(), 0.0, atol=1e-5)
         if cut[g]:
             np.testing.assert_array_equal(returns[g], 0.0)  # no outcome
         else:

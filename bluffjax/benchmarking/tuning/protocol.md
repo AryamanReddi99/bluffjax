@@ -45,7 +45,8 @@ the same way, and one configuration per method is then used unchanged in every g
   two games. Lower is better. For NFSP the evaluated policy is the average policy.
 - A configuration whose run fails (for example diverges to NaN) in either game is scored as failed and is not
   selected; failures are reported.
-- The configuration with the best score is frozen for the method and used unchanged in every game.
+- The configuration with the best score is frozen for the method and used unchanged in every game. One exception,
+  made after the tuning: PPO in Bluff runs `gamma: 0.99` (`freeze.py`, `GAME_OVERRIDES`).
 - Final runs use 10 fresh seeds (`seed=2000 num_seeds=10`), not the tuning seeds.
 
 ## Caveats, reported as they are

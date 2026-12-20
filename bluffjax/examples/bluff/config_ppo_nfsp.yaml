@@ -15,11 +15,9 @@ lr_final_frac: 1.0  # linear decay to lr * lr_final_frac over all gradient steps
 gamma: 1.0  # undiscounted, as in the NFSP paper
 gae_lambda: 0.7999999999999998
 clip_eps: 0.1
-# 0.2 x 0.707: the std of one player's return per game under uniformly
-# random play, over the 6,356 of 20,000 games that ended (+1 or -1/2). The
-# other 68% are cut off at the horizon, paying 0 with no known outcome (left
-# out of the loss); with them the std is 0.40
-vf_clip: 0.14
+# 0.2 x 0.79: the std of one player's return per game under uniformly
+# random play at this size (4 players, 7 ranks, step limit 5000)
+vf_clip: 0.16
 ent_coef: 0.1
 # entropy coefficient: ent_coef until ent_decay_start x the updates, then
 # linear to ent_coef * ent_final_frac at the last update (1.0: constant)
@@ -68,11 +66,14 @@ env_name: bluff
 seed: 0
 num_seeds: 5
 env_kwargs:
-  num_agents: 3
-  num_ranks: 13
+  num_agents: 4
+  num_ranks: 7  # 28 cards, 7 each
   num_suits: 4
   num_decks: 1
-  horizon: 500  # the env default (100) cuts off most games
+  # step limit: a game still going here is cut off and pays nothing (a
+  # truncation in training). Random play ends a game in 270 steps at the
+  # median, 592 at the 90th percentile; the env default (100) cuts most off
+  horizon: 5000
 
 # wandb
 project: bluffjax

@@ -127,7 +127,8 @@ def test_set_value_keeps_comment_and_other_lines():
 
 def test_frozen_configs_are_in_every_game_config():
     """Every frozen configuration is the committed configuration's settings,
-    and every game's config of that method runs them."""
+    and every game's config of that method runs them, but for the game's
+    overrides."""
     from bluffjax.benchmarking.tuning import freeze as F
 
     path = os.path.join(os.path.dirname(S.__file__), "frozen.json")
@@ -140,7 +141,8 @@ def test_frozen_configs_are_in_every_game_config():
         for game in F.GAMES:
             with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
                 config = yaml.safe_load(f)
-            for key, value in entry["settings"].items():
+            expected = {**entry["settings"], **F.GAME_OVERRIDES.get((method, game), {})}
+            for key, value in expected.items():
                 if key in F.EVALUATION_ONLY and key not in config:
                     continue
                 assert config[key] == value, (method, game, key)

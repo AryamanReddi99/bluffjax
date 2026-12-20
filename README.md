@@ -75,7 +75,7 @@ Click a game to play it.
 | 5-Card Draw 🆕 | `five_card_draw` | 2–10 | 67+7n | 37 | AEC | chips/hand |
 | 7-Card Stud 🆕 | `seven_card_stud` | 2–10 | 76+262n | 4 | AEC | chips/hand |
 | Goofspiel | `goofspiel` | ≥2 | N(n+2)+n | N (13; `num_cards`) | Parallel | win rate; exploitability for n = 2, N ≤ 6 |
-| Bluff 🆕 | `bluff` | ≥2 | 270+54n | 13 | AEC | win rate |
+| Bluff 🆕 | `bluff` | ≥2 | 274+115n | 29 | AEC | win rate |
 | Werewolf 🆕 | `werewolf` | ≥3, more humans than werewolves | 9+6n+5n² | 3n+2 | AEC | win rate |
 | Kemps 🆕 | `kemps` | 4 (2: one team) | 94 | 27 | Parallel | win rate |
 
@@ -85,7 +85,7 @@ The new games each test something different:
 
 - **5-Card Draw**: players swap cards with the house between betting rounds, so the deception moves from bet sizes to the draw.
 - **7-Card Stud**: hands are revealed card by card across several betting rounds, giving long horizons and dense public information.
-- **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode. Only the end of the game scores: the reward is zero-sum and terminal, +1 for the winner.
+- **Bluff** (a.k.a. Cheat, I Doubt It): race to empty your hand by playing cards face down. You may lie about them, but you must avoid getting caught over a long episode. Only the end of the game scores: the reward is zero-sum and terminal, +1 for the player who goes out and, for every other player, 1 − n × its share of the cards still in hands.
 - **Werewolf**: the first JAX implementation of multi-round Werewolf with multiple roles (werewolves, seer, doctor, villagers). Every day starts with public role claims, which may be lies (a seer claim names a player and says whether it is a werewolf), followed by two rounds of accusations and a vote.
 - **Kemps**: teams of two try to collect four of a kind, then must signal their partner publicly without the opposing team noticing; partners can only agree on a secret through private messages exchanged before the deal.
 

@@ -1,7 +1,9 @@
 """Checks for the Bluff environment and the Bluff training code.
 
-- crafted claims: the terminal zero-sum reward, caught lies and truthful claims, free leads,
-  truncation, the observation during card selection and public information;
+- crafted claims: the zero-sum reward by cards held when a player goes out,
+  the cut-off at the step limit, caught lies and truthful claims, free leads,
+  claims built one card at a time, the observation while a claim is built,
+  public information and what each player records of the other hands;
 - random games against a step-by-step reference of the rules and of the
   documented observation layout, card conservation, legal-action masks and
   rewards;
@@ -21,15 +23,14 @@ import pytest
 from bluffjax import make
 from bluffjax.environments.bluff.bluff import (
     CHALLENGE,
-    CLAIM,
     MAX_CLAIM,
     NAME_RANK,
     PLAY,
+    PLAYED_SINCE_CAP,
     BluffState,
 )
 
 KEY = jax.random.PRNGKey(0)
-CHALLENGE_ACTION, PASS = 0, 1
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +64,20 @@ def mask_of(env, state):
     return np.asarray(_jit(env, "get_avail_actions")(state))
 
 
+def card(env, offset=0):
+    """The action that puts down a card of rank offset `offset`."""
+    return env.play_action_start + offset
+
+
+def play(env, state, actions):
+    """The state after `actions`, none of which ends the game."""
+    for action in actions:
+        assert mask_of(env, state)[action], action
+        state, _, r, _, done, _ = step(env, state, action)
+        assert np.all(np.asarray(r) == 0) and not done
+    return state
+
+
 def counts(d, num_ranks=13):
     c = np.zeros(num_ranks, np.float32)
     for rank, n in d.items():
@@ -87,7 +102,7 @@ def state_with(env, hands, pile, **fields):
     )
 
 
-def two_player_endgame(env, own, pile, current_rank=4):
+def two_player_endgame(env, own, pile, current_rank=4, **fields):
     """Player 0 to claim (rank current_rank required) holding `own`; player 1
     holds the rest of the deck except `pile`."""
     own, pile = counts(own), counts(pile)
@@ -97,49 +112,61 @@ def two_player_endgame(env, own, pile, current_rank=4):
         [own, other],
         pile,
         pile_claims=counts({(current_rank - 1) % 13: pile.sum()}),
-        phase=CLAIM,
+        phase=PLAY,
         current_player_idx=0,
         start_player_idx=1,
         challenge_target_idx=0,
         has_current_rank=True,
         current_rank=current_rank,
+        claim_rank=current_rank,
         free_lead=False,
+        **fields,
     )
 
 
 def obs_blocks(env):
     """Slices of the observation, from the layout in bluff.py's docstring."""
-    n, cr, d = env.num_agents, env.cards_per_rank * env.num_ranks, env.deck_size
+    n, R, C, d = env.num_agents, env.num_ranks, env.cards_per_rank, env.deck_size
     sizes = [
-        ("own_hand", cr),
-        ("picked", cr),
-        ("pile_claims", cr),
+        ("hand", C * R),
+        ("claim_cards", C * R),
+        ("pile_claims", (C + 1) * R),
+        ("own_pile", C * R),
         ("pile_size", d),
         ("hand_sizes", n * d),
         ("claim_size", MAX_CLAIM),
         ("claimant", n),
-        ("phase", 4),
+        ("phase", 3),
         ("free_lead", 1),
-        ("revealed", cr),
-        ("loser", n),
-        ("lie", 1),
+        ("revealed", C * R),
+        ("challenger", n),
+        ("challenged", n),
+        ("challenge_lie", 1),
+        ("known_cards", (n - 1) * C * R),
+        ("played_since", (n - 1) * PLAYED_SINCE_CAP),
     ]
     out, start = {}, 0
     for name, size in sizes:
         out[name] = slice(start, start + size)
         start += size
-    assert start == env.obs_dim
+    assert start == env.obs_dim and out == env.obs_blocks
     return out
 
 
-def rank_thermo(c, num_suits=4):
-    """Suit-major thermometer of per-rank (offset-indexed) counts."""
+def rank_thermo(c, levels=4):
+    """Level-major thermometer of per-rank (offset-indexed) counts."""
     c = np.asarray(c)
-    return (np.arange(num_suits)[:, None] < c[None, :]).astype(np.float32).reshape(-1)
+    return (np.arange(levels)[:, None] < c[None, :]).astype(np.float32).reshape(-1)
 
 
 def thermo(x, length):
     return (np.arange(length) < x).astype(np.float32)
+
+
+def shares(hand_sizes):
+    """The reward of every player at the end of a game."""
+    hand_sizes = np.asarray(hand_sizes, np.float32)
+    return 1.0 - len(hand_sizes) * hand_sizes / hand_sizes.sum()
 
 
 # =============================================================================
@@ -148,36 +175,42 @@ def thermo(x, length):
 
 
 def test_obs_size(env2, env3):
-    assert env2.obs_dim == 378 and env3.obs_dim == 432
-    assert env2.action_dim == 13
+    assert env2.obs_dim == 504 and env3.obs_dim == 619
+    assert env2.action_dim == env3.action_dim == 29
+    assert (env2.play_action_start, env2.stop_action) == (13, 26)
+    assert (env2.challenge_action, env2.pass_action) == (27, 28)
     for env in (env2, env3):
         _, obs = env.reset(KEY)
         assert obs.shape == (env.obs_dim,)
         obs_blocks(env)
+    small = make("bluff", num_agents=3, num_ranks=5)
+    assert (small.obs_dim, small.action_dim) == (259, 13)
 
 
-def test_win_reward_when_last_claim_is_not_challenged(env2):
+def test_goes_out_when_last_claim_is_not_challenged(env2):
     """+1 / -1 is paid once, when the last claim is resolved, not while it waits."""
     state = two_player_endgame(env2, own={4: 1}, pile={2: 2})
-    state, _, r, absorbing, done, info = step(env2, state, 0)  # claim 1 card
-    assert int(state.phase) == PLAY and not done and np.all(np.asarray(r) == 0)
-    state, _, r, absorbing, done, info = step(env2, state, 0)  # play the 4
+    assert mask_of(env2, state).nonzero()[0].tolist() == [card(env2)]
+    state, _, r, absorbing, done, info = step(env2, state, card(env2))  # the 4
+    # the last card completes the claim without a stop
     assert int(state.phase) == CHALLENGE and int(state.current_player_idx) == 1
-    assert int(state.agent_hand_sizes[0]) == 0
+    assert int(state.agent_hand_sizes[0]) == 0 and int(state.claim_size) == 1
     # The hand is empty, but the claim can still be challenged.
     assert np.all(np.asarray(r) == 0) and not done and not np.asarray(absorbing).any()
     assert not np.asarray(info["game_winner"]).any()
-    _, _, r, absorbing, done, info = step(env2, state, PASS)
+    assert mask_of(env2, state).nonzero()[0].tolist() == [
+        env2.challenge_action, env2.pass_action
+    ]
+    _, _, r, absorbing, done, info = step(env2, state, env2.pass_action)
     np.testing.assert_array_equal(np.asarray(r), [1.0, -1.0])
-    assert done and np.asarray(absorbing).all() and not info["truncated"]
+    assert done and np.asarray(absorbing).all() and not info["step_limit"]
     np.testing.assert_array_equal(np.asarray(info["game_winner"]), [True, False])
 
 
-def test_win_reward_when_truthful_last_claim_is_challenged(env2):
+def test_goes_out_when_truthful_last_claim_is_challenged(env2):
     state = two_player_endgame(env2, own={4: 1}, pile={2: 2})
-    state, *_ = step(env2, state, 0)
-    state, *_ = step(env2, state, 0)
-    state, _, r, absorbing, done, info = step(env2, state, CHALLENGE_ACTION)
+    state = play(env2, state, [card(env2)])
+    state, _, r, absorbing, done, info = step(env2, state, env2.challenge_action)
     # the claim was true: the challenger picks up the pile (2 + 1 cards)
     np.testing.assert_array_equal(np.asarray(r), [1.0, -1.0])
     assert done and np.asarray(absorbing).all()
@@ -188,38 +221,64 @@ def test_win_reward_when_truthful_last_claim_is_challenged(env2):
 def test_caught_lie_on_last_card_pays_nothing(env2):
     """Caught lying with the last card: pick up the pile, no reward, play goes on."""
     state = two_player_endgame(env2, own={5: 1}, pile={2: 2})
-    state, *_ = step(env2, state, 0)  # claim one 4
-    assert np.asarray(mask_of(env2, state)).nonzero()[0].tolist() == [1]
-    state, _, r, *_ = step(env2, state, 1)  # play the 5 (offset 1): a lie
-    assert np.all(np.asarray(r) == 0)
-    state, obs, r, absorbing, done, info = step(env2, state, CHALLENGE_ACTION)
+    assert mask_of(env2, state).nonzero()[0].tolist() == [card(env2, 1)]
+    state = play(env2, state, [card(env2, 1)])  # the 5 as a 4: a lie
+    state, obs, r, absorbing, done, info = step(env2, state, env2.challenge_action)
     assert np.all(np.asarray(r) == 0)
     assert not done and not np.asarray(absorbing).any()
     assert not np.asarray(info["game_winner"]).any() and int(info["challenge_status"]) == 1
     np.testing.assert_array_equal(np.asarray(state.agent_hands[0]), counts({2: 2, 5: 1}))
     assert int(state.pile_size) == 0 and not np.asarray(state.pile_claims).any()
+    assert not np.asarray(state.pile_own).any()
     # The challenger makes the next claim, a free lead.
     assert int(state.current_player_idx) == 1 and int(state.phase) == NAME_RANK
-    assert bool(state.free_lead) and mask_of(env2, state)[:13].all()
-    # Everyone sees the turned-over card, who picked up the pile and that it was a lie.
+    assert bool(state.free_lead)
+    assert mask_of(env2, state).nonzero()[0].tolist() == list(range(13))
+    # Everyone sees the turned-over card, who challenged whom and that it was
+    # a lie; the challenger (seat 0 of its own observation) has seen the 5
+    # go back to the claimant's hand.
+    obs = np.asarray(obs)
     b = obs_blocks(env2)
     np.testing.assert_array_equal(obs[b["revealed"]], rank_thermo(counts({1: 1})))
-    np.testing.assert_array_equal(obs[b["loser"]], [0.0, 1.0])  # seat 1 = player 0
-    assert obs[b["lie"]][0] == 1.0 and obs[b["free_lead"]][0] == 1.0
+    np.testing.assert_array_equal(obs[b["challenger"]], [1.0, 0.0])
+    np.testing.assert_array_equal(obs[b["challenged"]], [0.0, 1.0])
+    assert obs[b["challenge_lie"]][0] == 1.0 and obs[b["free_lead"]][0] == 1.0
+    np.testing.assert_array_equal(obs[b["known_cards"]], rank_thermo(counts({1: 1})))
+    assert not obs[b["played_since"]].any()
 
 
-def test_uncaught_lie_on_last_card_wins(env2):
+def test_uncaught_lie_on_last_card_goes_out(env2):
     state = two_player_endgame(env2, own={5: 1}, pile={2: 2})
-    state, *_ = step(env2, state, 0)
-    state, *_ = step(env2, state, 1)
-    _, _, r, absorbing, done, info = step(env2, state, PASS)
+    state = play(env2, state, [card(env2, 1)])
+    _, _, r, absorbing, done, info = step(env2, state, env2.pass_action)
     np.testing.assert_array_equal(np.asarray(r), [1.0, -1.0])
     assert done and np.asarray(absorbing).all()
     np.testing.assert_array_equal(np.asarray(info["game_winner"]), [True, False])
 
 
+def test_the_others_are_paid_by_the_cards_they_hold(env3):
+    """Player 1 goes out; players 0 and 2 hold 4 and 45 of the 49 cards left
+    in hands (the pile's two count for nobody)."""
+    hands = np.zeros((3, 13), np.float32)
+    hands[1] = counts({7: 1})
+    hands[0] = counts({3: 4})
+    pile = counts({5: 2})
+    hands[2] = env3.cards_per_rank - hands[0] - hands[1] - pile
+    state = state_with(
+        env3, hands, pile, phase=PLAY, current_player_idx=1, challenge_target_idx=1,
+        has_current_rank=True, current_rank=7, claim_rank=7, free_lead=False,
+    )
+    state = play(env3, state, [card(env3), env3.pass_action])
+    _, _, r, absorbing, done, info = step(env3, state, env3.pass_action)
+    np.testing.assert_allclose(np.asarray(r), [1 - 3 * 4 / 49, 1.0, 1 - 3 * 45 / 49], atol=1e-6)
+    np.testing.assert_allclose(np.asarray(r), shares([4, 0, 45]), atol=1e-6)
+    assert abs(float(np.asarray(r).sum())) < 1e-6
+    assert done and np.asarray(absorbing).all()
+    np.testing.assert_array_equal(np.asarray(info["game_winner"]), [False, True, False])
+
+
 def _three_player_claim(env3, played):
-    """Player 1 claims three 7s playing `played`; returns the state after the play."""
+    """Player 1 claims 7s putting down `played`; returns the state after the claim."""
     hands = np.zeros((3, 13), np.float32)
     hands[1] = counts({7: 3, 2: 1, 9: 2})
     hands[0] = counts({7: 1, 3: 4})
@@ -230,31 +289,37 @@ def _three_player_claim(env3, played):
         hands,
         pile,
         pile_claims=counts({5: 2, 6: 1}),
-        phase=CLAIM,
+        phase=PLAY,
         current_player_idx=1,
         challenge_target_idx=1,
         has_current_rank=True,
         current_rank=7,
+        claim_rank=7,
         free_lead=False,
     )
-    state, *_ = step(env3, state, 2)  # claim 3 cards
-    for rank in played:
-        state, _, r, _, done, _ = step(env3, state, (rank - 7) % 13)
-        assert np.all(np.asarray(r) == 0) and not done
+    state = play(
+        env3, state, [card(env3, (rank - 7) % 13) for rank in played] + [env3.stop_action]
+    )
     assert int(state.phase) == CHALLENGE and int(state.current_player_idx) == 2
-    assert int(state.pile_size) == 6 and float(state.pile_claims[7]) == 3.0
+    assert int(state.pile_size) == 3 + len(played)
+    assert float(state.pile_claims[7]) == len(played)
+    assert int(state.claim_size) == len(played)
     return state
+
+
+def played_counts(played):
+    return counts({rank: played.count(rank) for rank in played})
 
 
 @pytest.mark.parametrize("played,lie", [((7, 7, 2), True), ((7, 7, 7), False)])
 def test_challenge_outcome(env3, played, lie):
     """The second challenger in turn order challenges a three-card claim."""
     state = _three_player_claim(env3, played)
-    state, _, r, _, done, _ = step(env3, state, PASS)  # player 2 passes
-    assert int(state.current_player_idx) == 0 and np.all(np.asarray(r) == 0)
+    state = play(env3, state, [env3.pass_action])  # player 2 passes
+    assert int(state.current_player_idx) == 0
     pile = np.asarray(state.pile_hand)
     hands_before = np.asarray(state.agent_hands)
-    state, _, r, absorbing, done, info = step(env3, state, CHALLENGE_ACTION)
+    state, _, r, absorbing, done, info = step(env3, state, env3.challenge_action)
     loser, winner = (1, 0) if lie else (0, 1)
     assert np.all(np.asarray(r) == 0)  # only the end of the game pays
     assert not done and not np.asarray(info["game_winner"]).any()
@@ -262,10 +327,18 @@ def test_challenge_outcome(env3, played, lie):
         np.asarray(state.agent_hands[loser]), hands_before[loser] + pile
     )
     assert int(state.current_player_idx) == winner and int(state.phase) == NAME_RANK
-    assert int(state.challenge_loser_idx) == loser and bool(state.challenge_lie) == lie
-    np.testing.assert_array_equal(
-        np.asarray(state.challenge_hand), counts({r_: played.count(r_) for r_ in played})
-    )
+    assert int(state.challenger_idx) == 0 and int(state.challenged_idx) == 1
+    assert bool(state.challenge_lie) == lie
+    np.testing.assert_array_equal(np.asarray(state.challenge_hand), played_counts(played))
+    # The other two players saw the three cards go to the loser: turned over
+    # (and, for the claimant, its own cards in the pile). Nobody knows the
+    # three cards the pile started with.
+    known = np.zeros((3, 3, 13), np.float32)
+    for observer in range(3):
+        if observer != loser:
+            known[observer, loser] = played_counts(played)
+    np.testing.assert_array_equal(np.asarray(state.known_cards), known)
+    assert not np.asarray(state.played_since).any()
     # cards stay in the deck
     total = np.asarray(state.agent_hands).sum(0) + np.asarray(state.pile_hand)
     np.testing.assert_array_equal(total, np.full(13, 4.0))
@@ -273,13 +346,21 @@ def test_challenge_outcome(env3, played, lie):
 
 def test_nobody_challenges(env3):
     state = _three_player_claim(env3, (7, 2, 9))
-    state, *_ = step(env3, state, PASS)
-    state, _, r, _, done, info = step(env3, state, PASS)
+    np.testing.assert_array_equal(
+        np.asarray(state.pile_own), [counts({}), played_counts((7, 2, 9)), counts({})]
+    )
+    state, *_ = step(env3, state, env3.pass_action)
+    state, _, r, _, done, info = step(env3, state, env3.pass_action)
     assert np.all(np.asarray(r) == 0)
     assert not done and int(info["challenge_status"]) == 2
-    assert int(state.current_player_idx) == 2 and int(state.phase) == CLAIM
-    assert int(state.current_rank) == 8 and not bool(state.free_lead)
-    assert int(state.pile_size) == 6
+    assert int(state.current_player_idx) == 2 and int(state.phase) == PLAY
+    assert int(state.current_rank) == 8 and int(state.claim_rank) == 8
+    assert not bool(state.free_lead)
+    assert int(state.pile_size) == 6 and int(state.claim_size) == 0
+    assert not np.asarray(state.claim_hand).any()
+    # nobody has seen a card enter a hand
+    assert not np.asarray(state.known_cards).any()
+    assert not np.asarray(state.played_since).any()
 
 
 def test_free_lead_can_claim_any_rank_and_lie_with_one_card(env2):
@@ -295,17 +376,24 @@ def test_free_lead_can_claim_any_rank_and_lie_with_one_card(env2):
         has_current_rank=False,
         free_lead=True,
     )
-    assert mask_of(env2, state).all()  # any of the 13 ranks
+    assert mask_of(env2, state).nonzero()[0].tolist() == list(range(13))
     state, *_ = step(env2, state, 9)  # no reference rank yet: offset = rank
-    assert int(state.phase) == CLAIM and int(state.current_rank) == 9
-    state, *_ = step(env2, state, 0)  # one card
-    # offsets are relative to the named rank: 4 -> rank 0, 5 -> rank 1
-    assert mask_of(env2, state).nonzero()[0].tolist() == [4, 5]
-    state, *_ = step(env2, state, 4)  # play a 0, claimed as a 9
-    assert int(state.claim_rank) == 9 and float(state.pile_claims[9]) == 1.0
-    state, _, r, _, done, _ = step(env2, state, CHALLENGE_ACTION)
+    assert int(state.phase) == PLAY and int(state.current_rank) == 9
+    assert int(state.claim_rank) == 9
+    # offsets are relative to the named rank: 4 -> rank 0, 5 -> rank 1; no
+    # stop before the first card
+    assert mask_of(env2, state).nonzero()[0].tolist() == [card(env2, 4), card(env2, 5)]
+    state, *_ = step(env2, state, card(env2, 4))  # a 0, claimed as a 9
+    assert int(state.phase) == PLAY and float(state.pile_claims[9]) == 0.0
+    assert mask_of(env2, state).nonzero()[0].tolist() == [
+        card(env2, 4), card(env2, 5), env2.stop_action
+    ]
+    state, *_ = step(env2, state, env2.stop_action)
+    assert int(state.phase) == CHALLENGE and float(state.pile_claims[9]) == 1.0
+    state, _, r, _, done, _ = step(env2, state, env2.challenge_action)
     assert np.all(np.asarray(r) == 0) and not done
-    assert bool(state.challenge_lie) and int(state.challenge_loser_idx) == 0
+    assert bool(state.challenge_lie)
+    assert int(state.challenged_idx) == 0 and int(state.challenger_idx) == 1
     # the next free lead names its rank relative to the challenged one (9)
     assert int(state.current_player_idx) == 1 and int(state.phase) == NAME_RANK
     state, *_ = step(env2, state, 3)
@@ -324,69 +412,231 @@ def test_free_lead_truthful_claim(env2):
         has_current_rank=False,
         free_lead=True,
     )
-    state, *_ = step(env2, state, 0)  # name rank 0
-    state, *_ = step(env2, state, 1)  # two cards
-    state, *_ = step(env2, state, 0)
-    state, *_ = step(env2, state, 0)
-    state, _, r, _, done, _ = step(env2, state, CHALLENGE_ACTION)
+    state = play(env2, state, [0, card(env2), card(env2), env2.stop_action])
+    state, _, r, _, done, _ = step(env2, state, env2.challenge_action)
     assert np.all(np.asarray(r) == 0)
-    assert not bool(state.challenge_lie) and int(state.challenge_loser_idx) == 1
+    assert not bool(state.challenge_lie)
+    # the challenger picked up the two 0s
+    assert float(state.agent_hands[1, 0]) == 4.0
+    np.testing.assert_array_equal(np.asarray(state.known_cards[0, 1]), counts({0: 2}))
     assert int(state.current_player_idx) == 0  # the claimant leads again
 
 
-def test_truncation_is_not_absorbing(env2):
-    state, _ = env2.reset(KEY)
-    state = state.replace(timestep=env2.horizon - 1)
-    _, _, r, absorbing, done, info = step(env2, state, 0)
-    assert done and info["truncated"] and not np.asarray(absorbing).any()
-    assert not np.asarray(info["game_winner"]).any() and np.all(np.asarray(r) == 0)
-    # A game that ends on the last step is over, not truncated.
+def test_fourth_card_completes_the_claim(env2):
+    state = two_player_endgame(env2, own={4: 3, 7: 2, 11: 1}, pile={3: 2})
+    state = play(env2, state, [card(env2), card(env2), card(env2)])
+    assert int(state.phase) == PLAY and float(state.pile_claims[4]) == 0.0
+    state = play(env2, state, [card(env2, 3)])  # a 7
+    assert int(state.phase) == CHALLENGE and int(state.claim_size) == 4
+    assert float(state.pile_claims[4]) == 4.0
+    np.testing.assert_array_equal(np.asarray(state.claim_hand), counts({4: 3, 7: 1}))
+
+
+def test_step_limit_cuts_the_game_off(env2):
+    """A game still going at the step limit is done without being absorbing
+    and pays nothing, whatever the hands are."""
+    horizon = env2.horizon
+    state = two_player_endgame(
+        env2, own={4: 3, 7: 2, 11: 1}, pile={3: 2}, timestep=horizon - 1
+    )
+    _, obs, r, absorbing, done, info = step(env2, state, card(env2))
+    assert done and info["step_limit"] and not np.asarray(absorbing).any()
+    assert not np.asarray(info["game_winner"]).any()
+    np.testing.assert_array_equal(np.asarray(r), [0.0, 0.0])
+    # A claimant whose last card is on the pile has not gone out yet.
+    state = two_player_endgame(env2, own={5: 1}, pile={2: 2}, timestep=horizon - 1)
+    _, _, r, absorbing, done, info = step(env2, state, card(env2, 1))
+    assert done and info["step_limit"] and not np.asarray(absorbing).any()
+    assert not np.asarray(info["game_winner"]).any()
+    np.testing.assert_array_equal(np.asarray(r), [0.0, 0.0])
+    # A player who goes out on the last step has gone out.
     state = two_player_endgame(env2, own={4: 1}, pile={2: 2})
-    state, *_ = step(env2, state, 0)
-    state, *_ = step(env2, state, 0)
-    state = state.replace(timestep=env2.horizon - 1)
-    _, _, r, absorbing, done, info = step(env2, state, PASS)
-    assert done and not info["truncated"] and np.asarray(absorbing).all()
+    state = play(env2, state, [card(env2)])
+    state = state.replace(timestep=horizon - 1)
+    _, _, r, absorbing, done, info = step(env2, state, env2.pass_action)
+    assert done and not info["step_limit"] and np.asarray(absorbing).all()
     np.testing.assert_array_equal(np.asarray(r), [1.0, -1.0])
+    np.testing.assert_array_equal(np.asarray(info["game_winner"]), [True, False])
 
 
-def test_obs_changes_during_card_selection(env2):
+def test_obs_does_not_depend_on_the_timestep(env2):
+    state, _ = env2.reset(KEY)
+    obs = obs_of(env2, state)
+    for timestep in (1, 100, 199):
+        np.testing.assert_array_equal(
+            obs_of(env2, state.replace(timestep=timestep)), obs
+        )
+
+
+def test_obs_changes_while_the_claim_is_built(env2):
     own = counts({4: 3, 7: 2, 11: 1})
     pile = counts({3: 2})
     state = two_player_endgame(env2, own={4: 3, 7: 2, 11: 1}, pile={3: 2})
     b = obs_blocks(env2)
-    size3, obs3, *_ = step(env2, state, 2)  # claim three 4s
-    _, obs1, *_ = step(env2, state, 0)  # claim one 4
-    assert not np.array_equal(obs1, obs3)
-    np.testing.assert_array_equal(np.asarray(obs3)[b["claim_size"]], [1, 1, 1, 0])
-    seen = [np.asarray(obs3)]
-    state = size3
+    seen = [obs_of(env2, state)]
+    assert not seen[0][b["claim_size"]].any() and not seen[0][b["claim_cards"]].any()
     for offset in (0, 3):  # a 4, then a 7 (a lie)
-        state, obs, *_ = step(env2, state, offset)
+        state, obs, *_ = step(env2, state, card(env2, offset))
         seen.append(np.asarray(obs))
     for a, c in zip(seen, seen[1:]):
         assert not np.array_equal(a, c)
-    picked = counts({0: 1, 3: 1})  # offsets from the claimed rank 4
-    np.testing.assert_array_equal(seen[2][b["picked"]], rank_thermo(picked))
+    down = counts({0: 1, 3: 1})  # offsets from the claimed rank 4
+    np.testing.assert_array_equal(seen[2][b["claim_cards"]], rank_thermo(down))
+    np.testing.assert_array_equal(seen[2][b["own_pile"]], rank_thermo(down))
+    np.testing.assert_array_equal(seen[2][b["hand"]], rank_thermo(np.roll(own, -4) - down))
+    np.testing.assert_array_equal(seen[2][b["claim_size"]], [1, 1, 0, 0])
+    # the cards go to the pile as they are put down
     np.testing.assert_array_equal(
-        seen[2][b["own_hand"]], rank_thermo(np.roll(own, -4) - picked)
-    )
-    # the public hand size only changes when the cards are played
-    np.testing.assert_array_equal(
-        seen[2][b["hand_sizes"]][:52], thermo(own.sum(), 52)
+        seen[2][b["hand_sizes"]][:52], thermo(own.sum() - 2, 52)
     )
     np.testing.assert_array_equal(
         seen[2][b["hand_sizes"]][52:], thermo(52 - own.sum() - pile.sum(), 52)
     )
-    # after the last card the opponent sees the claim, not the cards
-    state, obs, *_ = step(env2, state, 0)
+    np.testing.assert_array_equal(seen[2][b["pile_size"]], thermo(4, 52))
+    # the claim is not among the pile's claims until it is complete: only
+    # the two 3s claimed before (offset 12 from the claimed rank 4)
+    np.testing.assert_array_equal(
+        seen[2][b["pile_claims"]], rank_thermo(counts({12: 2}), 5)
+    )
+    # after the stop the opponent sees the claim, not the cards
+    state, obs, *_ = step(env2, state, env2.stop_action)
     obs = np.asarray(obs)
-    assert int(state.phase) == CHALLENGE and not obs[b["picked"]].any()
-    np.testing.assert_array_equal(obs[b["claim_size"]], [1, 1, 1, 0])
+    assert int(state.phase) == CHALLENGE
+    assert not obs[b["claim_cards"]].any() and not obs[b["own_pile"]].any()
+    np.testing.assert_array_equal(obs[b["claim_size"]], [1, 1, 0, 0])
     np.testing.assert_array_equal(obs[b["claimant"]], [0, 1])
     np.testing.assert_array_equal(
-        obs[b["hand_sizes"]][52:], thermo(own.sum() - 3, 52)
+        obs[b["pile_claims"]], rank_thermo(counts({0: 2, 12: 2}), 5)
     )
+    np.testing.assert_array_equal(
+        obs[b["hand_sizes"]][52:], thermo(own.sum() - 2, 52)
+    )
+
+
+def test_pile_claims_show_more_claims_than_cards_of_a_rank(env2):
+    """The fifth level: more cards of a rank claimed than the deck has."""
+    b = obs_blocks(env2)
+    state = two_player_endgame(env2, own={4: 3, 7: 2}, pile={3: 2})
+    for claimed, level in ((4, 4), (5, 5), (9, 5)):
+        obs = obs_of(env2, state.replace(pile_claims=jnp.asarray(counts({6: claimed}))))
+        block = obs[b["pile_claims"]].reshape(5, 13)
+        np.testing.assert_array_equal(block[:, 2], thermo(level, 5))  # 6 is offset 2
+        assert block.sum() == level
+
+
+def test_known_cards_and_played_since(env3):
+    """Five claims of three players, followed by hand (ranks are absolute):
+        A  p1 claims three 7s with 7, 7, 2; p0 challenges: p1 picks up
+        B  p0 leads two 3s (true); nobody challenges
+        C  p1 claims a 4 with a 7; nobody challenges
+        D  p2 claims a 5 (true); nobody challenges
+        E  p0 claims a 6 with a 3; nobody challenges
+        F  p1 claims two 7s (true); p2 challenges and picks up the pile."""
+    state = _three_player_claim(env3, (7, 7, 2))
+    challenge, passes, stop = env3.challenge_action, env3.pass_action, env3.stop_action
+    state = play(env3, state, [passes, challenge])  # A
+    known = np.zeros((3, 3, 13), np.float32)
+    known[0, 1] = known[2, 1] = counts({7: 2, 2: 1})
+    np.testing.assert_array_equal(np.asarray(state.known_cards), known)
+
+    # B: p0's two 3s are not seen leaving its hand, and nobody had seen
+    # cards enter it: nothing to count
+    state = play(env3, state, [(3 - 7) % 13, card(env3), card(env3), stop, passes, passes])
+    np.testing.assert_array_equal(np.asarray(state.known_cards), known)
+    assert not np.asarray(state.played_since).any()
+
+    # C: one card of p1's has left its hand unseen
+    state = play(env3, state, [card(env3, 3), stop, passes, passes])
+    since = np.zeros((3, 3), np.int32)
+    since[0, 1] = since[2, 1] = 1
+    np.testing.assert_array_equal(np.asarray(state.known_cards), known)
+    np.testing.assert_array_equal(np.asarray(state.played_since), since)
+
+    state = play(env3, state, [card(env3), stop, passes, passes])  # D
+    state = play(env3, state, [card(env3, (3 - 6) % 13), stop, passes, passes])  # E
+    np.testing.assert_array_equal(np.asarray(state.played_since), since)
+    np.testing.assert_array_equal(
+        np.asarray(state.pile_own), [counts({3: 3}), counts({7: 1}), counts({5: 1})]
+    )
+
+    # F: the two 7s turned over leave what p0 and p2 know of p1's hand, and
+    # go with the pile to p2: p0 knows them and its own three 3s; p1 its
+    # own three 7s (the two turned over among them)
+    state = play(env3, state, [card(env3), card(env3), stop, challenge])
+    known[0, 1] = known[2, 1] = counts({2: 1})
+    known[0, 2] = counts({3: 3, 7: 2})
+    known[1, 2] = counts({7: 3})
+    np.testing.assert_array_equal(np.asarray(state.known_cards), known)
+    np.testing.assert_array_equal(np.asarray(state.played_since), since)
+    assert not np.asarray(state.pile_own).any()
+    np.testing.assert_array_equal(
+        np.asarray(state.agent_hands[2]),
+        counts({0: 4, 1: 4, 2: 3, 3: 3, 4: 4, 5: 2, 6: 3, 7: 3, 8: 4, 9: 2, 10: 4, 11: 4, 12: 4}),
+    )
+
+    # p1 leads next (reference rank 7): seat 1 is p2, seat 2 is p0
+    assert int(state.current_player_idx) == 1 and int(state.current_rank) == 7
+    b = obs_blocks(env3)
+    obs = obs_of(env3, state)
+    np.testing.assert_array_equal(
+        obs[b["known_cards"]],
+        np.concatenate([rank_thermo(counts({0: 3})), rank_thermo(counts({}))]),
+    )
+    assert not obs[b["played_since"]].any()
+    # p0's view: seat 1 is p1 (a 2, offset 8, and one card put down since),
+    # seat 2 is p2 (three 3s, offset 9, and two 7s)
+    obs = obs_of(env3, state.replace(current_player_idx=jnp.int32(0)))
+    np.testing.assert_array_equal(
+        obs[b["known_cards"]],
+        np.concatenate(
+            [rank_thermo(counts({8: 1})), rank_thermo(counts({9: 3, 0: 2}))]
+        ),
+    )
+    np.testing.assert_array_equal(
+        obs[b["played_since"]],
+        np.concatenate([thermo(1, PLAYED_SINCE_CAP), thermo(0, PLAYED_SINCE_CAP)]),
+    )
+
+
+def test_known_cards_after_a_challenge(env2):
+    """The cards turned over leave what was known of the claimant's hand
+    (with the count of cards put down since, once nothing is known), and
+    come back to it if the claim was a lie."""
+    state = two_player_endgame(env2, own={4: 2, 7: 2}, pile={3: 2})
+    known = np.zeros((2, 2, 13), np.float32)
+    known[1, 0] = counts({4: 2})
+    since = np.zeros((2, 2), np.int32)
+    since[1, 0] = 3
+    state = state.replace(
+        known_cards=jnp.asarray(known), played_since=jnp.asarray(since)
+    )
+    stop, challenge = env2.stop_action, env2.challenge_action
+    # p0's two 4s are turned over (a true claim): p1 knows no card of p0's
+    after = play(env2, state, [card(env2), card(env2), stop, challenge])
+    assert not np.asarray(after.known_cards[1, 0]).any()
+    assert int(after.played_since[1, 0]) == 0
+    np.testing.assert_array_equal(np.asarray(after.known_cards[0, 1]), counts({4: 2}))
+    # a lie with the two 7s: they come back, with what p1 knew before
+    lied = play(env2, state, [card(env2, 3), card(env2, 3), stop, challenge])
+    np.testing.assert_array_equal(np.asarray(lied.known_cards[1, 0]), counts({4: 2, 7: 2}))
+    assert int(lied.played_since[1, 0]) == 3
+
+
+def test_known_cards_are_capped(env2):
+    """An out-of-date record of three 7s, one of them turned over in a lie,
+    and two 7s of the observer's own in the pile: 3 - 1 + 1 + 2 = 5 is cut
+    to the four 7s of the deck."""
+    state = two_player_endgame(env2, own={4: 2, 7: 2}, pile={7: 2})
+    known = np.zeros((2, 2, 13), np.float32)
+    known[1, 0] = counts({7: 3})
+    state = state.replace(
+        known_cards=jnp.asarray(known),
+        pile_own=jnp.asarray(np.stack([counts({}), counts({7: 2})])),
+    )
+    lied = play(
+        env2, state, [card(env2, 3), env2.stop_action, env2.challenge_action]
+    )
+    np.testing.assert_array_equal(np.asarray(lied.known_cards[1, 0]), counts({7: 4}))
 
 
 # =============================================================================
@@ -442,7 +692,8 @@ def random_games(env, num_games, num_steps, seed):
 
 @pytest.fixture(scope="module")
 def games():
-    """Random games: 2 and 3 players played to the end, and 3 players cut off."""
+    """Random games: 2 and 3 players with a long step limit (most games end
+    with a player going out), and 3 players with a short one."""
     out = {}
     for name, n, horizon, num_games, num_steps in (
         ("2p", 2, 2500, 16, 2500),
@@ -460,7 +711,7 @@ def _at(tree, t, g):
 
 def ref_step(env, s, a):
     """The rules of bluff.py's docstring, one step at a time, on numpy values."""
-    n, num_ranks = env.num_agents, env.num_ranks
+    n, num_ranks, C = env.num_agents, env.num_ranks, env.cards_per_rank
     s = {k: np.array(v, copy=True) for k, v in s.items()}
     r = np.zeros(n, np.float32)
     p = int(s["current_player_idx"])
@@ -469,60 +720,80 @@ def ref_step(env, s, a):
     resolved = False
     if phase == NAME_RANK:
         assert 0 <= a < num_ranks
-        s["current_rank"], s["has_current_rank"], s["phase"] = (ref + a) % num_ranks, True, CLAIM
-    elif phase == CLAIM:
-        assert 0 <= a < min(MAX_CLAIM, s["agent_hand_sizes"][p])
-        s["claim_size"], s["claim_rank"] = a + 1, s["current_rank"]
-        s["pending_play_hand"][:] = 0
-        s["pending_play_count"], s["challenge_status"] = 0, 3
-        s["challenge_target_idx"], s["phase"] = p, PLAY
-    elif phase == PLAY:
         rank = (ref + a) % num_ranks
-        assert s["agent_hands"][p, rank] > s["pending_play_hand"][rank]
-        s["pending_play_hand"][rank] += 1
-        s["pending_play_count"] += 1
-        if s["pending_play_count"] == s["claim_size"]:
-            s["agent_hands"][p] -= s["pending_play_hand"]
-            s["pile_hand"] += s["pending_play_hand"]
+        s["current_rank"], s["claim_rank"] = rank, rank
+        s["has_current_rank"], s["phase"] = True, PLAY
+    elif phase == PLAY:
+        s["challenge_target_idx"], s["challenge_status"] = p, 3
+        if a == env.stop_action:
+            assert s["claim_size"] >= 1
+            complete = True
+        else:
+            assert env.play_action_start <= a < env.stop_action
+            rank = (ref + a - env.play_action_start) % num_ranks
+            assert s["agent_hands"][p, rank] > 0
+            s["agent_hands"][p, rank] -= 1
+            for name in ("pile_hand", "claim_hand"):
+                s[name][rank] += 1
+            s["pile_own"][p, rank] += 1
+            s["claim_size"] += 1
+            complete = s["claim_size"] == MAX_CLAIM or s["agent_hands"][p].sum() == 0
+        if complete:
             s["pile_claims"][s["claim_rank"]] += s["claim_size"]
             s["phase"], s["current_player_idx"] = CHALLENGE, (p + 1) % n
     else:
         target = int(s["challenge_target_idx"])
-        if a == CHALLENGE_ACTION:
-            truthful = s["pending_play_hand"][s["claim_rank"]] == s["claim_size"]
+        if a == env.challenge_action:
+            revealed = s["claim_hand"].copy()
+            truthful = revealed[s["claim_rank"]] == s["claim_size"]
             loser, winner = (p, target) if truthful else (target, p)
+            known = s["known_cards"]
+            for i in range(n):
+                if i != target:  # seen leaving the claimant's hand
+                    known[i, target] = np.maximum(known[i, target] - revealed, 0)
+            for i in range(n):
+                if i != loser:  # seen entering the loser's hand
+                    seen = s["pile_own"][i] + (revealed if i != target else 0)
+                    known[i, loser] = np.minimum(known[i, loser] + seen, C)
+            s["played_since"][known.sum(-1) == 0] = 0
             s["agent_hands"][loser] += s["pile_hand"]
-            s["pile_hand"][:] = 0
-            s["pile_claims"][:] = 0
-            s["challenge_hand"] = s["pending_play_hand"].copy()
-            s["challenge_loser_idx"], s["challenge_lie"] = loser, not truthful
+            for name in ("pile_hand", "pile_own", "pile_claims"):
+                s[name][:] = 0
+            s["challenge_hand"] = revealed
+            s["challenger_idx"], s["challenged_idx"] = p, target
+            s["challenge_lie"] = not truthful
             s["challenge_status"] = 0 if truthful else 1
             s["current_rank"], s["free_lead"] = s["claim_rank"], True
             s["phase"], s["current_player_idx"], s["challenge_target_idx"] = NAME_RANK, winner, winner
             resolved = True
         elif (p + 1) % n == target:
+            assert a == env.pass_action
+            for i in range(n):
+                if s["known_cards"][i, target].sum() > 0:
+                    s["played_since"][i, target] += s["claim_size"]
             nxt = (target + 1) % n
             s["current_rank"] = (s["claim_rank"] + 1) % num_ranks
+            s["claim_rank"] = s["current_rank"]
             s["free_lead"], s["challenge_status"] = False, 2
-            s["phase"], s["current_player_idx"], s["challenge_target_idx"] = CLAIM, nxt, nxt
+            s["phase"], s["current_player_idx"], s["challenge_target_idx"] = PLAY, nxt, nxt
             resolved = True
         else:
+            assert a == env.pass_action
             s["current_player_idx"] = (p + 1) % n
         if resolved:
-            s["pending_play_hand"][:] = 0
-            s["pending_play_count"], s["claim_size"] = 0, 0
+            s["claim_hand"][:] = 0
+            s["claim_size"] = 0
     s["agent_hand_sizes"] = s["agent_hands"].sum(1).astype(np.int32)
     s["pile_size"] = int(s["pile_hand"].sum())
-    over = resolved and bool((s["agent_hand_sizes"] == 0).any())
-    winner = (s["agent_hand_sizes"] == 0) & over
-    if over:
-        r += np.where(winner, 1.0, -1.0 / (n - 1))
+    out = resolved and bool((s["agent_hand_sizes"] == 0).any())
     s["timestep"] = int(s["timestep"]) + 1
-    truncated = (not over) and s["timestep"] >= env.horizon
-    s["game_winner"] = winner
-    s["absorbing"] = np.full(n, over)
-    s["done"] = over or truncated
-    return s, r, truncated
+    step_limit = (not out) and s["timestep"] >= env.horizon
+    if out:
+        r += shares(s["agent_hand_sizes"])
+    s["game_winner"] = (s["agent_hand_sizes"] == 0) & out
+    s["absorbing"] = np.full(n, out)
+    s["done"] = out or step_limit
+    return s, r, step_limit
 
 
 def ref_obs(env, s):
@@ -532,31 +803,36 @@ def ref_obs(env, s):
     ref = int(s["current_rank"]) if s["has_current_rank"] else 0
     phase = int(s["phase"])
 
-    def ranks(c):  # offset o -> rank (ref + o) % num_ranks
-        return rank_thermo(np.asarray(c)[(ref + np.arange(num_ranks)) % num_ranks])
+    def ranks(c, levels=4):  # offset o -> rank (ref + o) % num_ranks
+        return rank_thermo(np.asarray(c)[(ref + np.arange(num_ranks)) % num_ranks], levels)
 
-    picked = s["pending_play_hand"] if phase == PLAY else np.zeros(num_ranks)
-    claimant = np.zeros(n)
-    if phase == CHALLENGE:
-        claimant[(int(s["challenge_target_idx"]) - p) % n] = 1
-    loser = np.zeros(n)
-    if s["challenge_loser_idx"] >= 0:
-        loser[(int(s["challenge_loser_idx"]) - p) % n] = 1
-    claim = thermo(s["claim_size"], MAX_CLAIM) if phase in (PLAY, CHALLENGE) else np.zeros(MAX_CLAIM)
+    def seat(idx):
+        out = np.zeros(n)
+        if idx >= 0:
+            out[(int(idx) - p) % n] = 1
+        return out
+
+    claim_cards = s["claim_hand"] if phase == PLAY else np.zeros(num_ranks)
+    in_claim = phase in (PLAY, CHALLENGE)
+    others = [(p + k) % n for k in range(1, n)]
     return np.concatenate(
         [
-            ranks(s["agent_hands"][p] - picked),
-            ranks(picked),
-            ranks(s["pile_claims"]),
+            ranks(s["agent_hands"][p]),
+            ranks(claim_cards),
+            ranks(s["pile_claims"], 5),
+            ranks(s["pile_own"][p]),
             thermo(s["pile_size"], d),
             *[thermo(s["agent_hand_sizes"][(p + k) % n], d) for k in range(n)],
-            claim,
-            claimant,
-            np.eye(4)[phase],
+            thermo(s["claim_size"] if in_claim else 0, MAX_CLAIM),
+            seat(s["challenge_target_idx"] if phase == CHALLENGE else -1),
+            np.eye(3)[phase],
             [float(s["free_lead"])],
             ranks(s["challenge_hand"]),
-            loser,
+            seat(s["challenger_idx"]),
+            seat(s["challenged_idx"]),
             [float(s["challenge_lie"])],
+            *[ranks(s["known_cards"][p, j]) for j in others],
+            *[thermo(s["played_since"][p, j], PLAYED_SINCE_CAP) for j in others],
         ]
     ).astype(np.float32)
 
@@ -572,12 +848,12 @@ def test_random_games_match_reference(games, name):
     steps = 0
     for t, g in zip(*np.nonzero(rec["live"])):
         s = _state_dict(_at(rec["state"], t, g))
-        expected, r, truncated = ref_step(env, s, int(rec["action"][t, g]))
+        expected, r, step_limit = ref_step(env, s, int(rec["action"][t, g]))
         got = _state_dict(_at(rec["next_state"], t, g))
         for k in expected:
             np.testing.assert_array_equal(got[k], expected[k], err_msg=f"{k} at {t}, {g}")
-        np.testing.assert_array_equal(rec["reward"][t, g], r)
-        assert bool(rec["info"]["truncated"][t, g]) == truncated
+        np.testing.assert_allclose(rec["reward"][t, g], r, rtol=0, atol=1e-6)
+        assert bool(rec["info"]["step_limit"][t, g]) == step_limit
         np.testing.assert_array_equal(rec["info"]["game_winner"][t, g], expected["game_winner"])
         steps += 1
     assert steps > 3000
@@ -594,13 +870,18 @@ def test_random_games_observation_layout(games, name):
         s = _state_dict(jax.tree_util.tree_map(lambda x: x[i], states))
         np.testing.assert_array_equal(obs[i], ref_obs(env, s))
     phases = np.asarray(states.phase)
-    assert set(phases.tolist()) == {CLAIM, PLAY, CHALLENGE, NAME_RANK}
+    assert set(phases.tolist()) == {NAME_RANK, PLAY, CHALLENGE}
+    # the sample has what the players record of the other hands
+    b = obs_blocks(env)
+    assert obs[:, b["known_cards"]].any(1).mean() > 0.2
+    assert obs[:, b["played_since"]].any(1).mean() > 0.05
+    assert obs[:, b["own_pile"]].any(1).mean() > 0.2
 
 
 @pytest.mark.parametrize("name", ["2p", "3p", "3p_cut"])
 def test_random_games_invariants(games, name):
     """Cards are conserved, the player to act has a legal action, and the
-    zero-sum reward is paid exactly once per finished game, at its end."""
+    zero-sum reward is paid exactly once per game, at its end."""
     env, rec = games[name]
     live = rec["live"]
     n = env.num_agents
@@ -614,25 +895,39 @@ def test_random_games_invariants(games, name):
     assert (first.agent_hand_sizes[0] == env.deck_size // n).all()
     assert (first.pile_size[0] == env.deck_size % n).all()
 
+    # each player's own cards in the pile are in the pile; what it has seen
+    # enter another hand: none of its own, at most the cards of a rank, and
+    # no count of cards put down since without it
+    assert (nxt.pile_own.sum(2)[live] <= nxt.pile_hand[live]).all()
+    known, since = nxt.known_cards[live], nxt.played_since[live]
+    assert (known[:, np.arange(n), np.arange(n)] == 0).all()
+    assert (known >= 0).all() and (known <= env.cards_per_rank).all()
+    assert (since[known.sum(-1) == 0] == 0).all() and (since >= 0).all()
+
     done = rec["done"] & live
-    over = done & rec["absorbing"][..., 0]
-    truncated = done & ~rec["absorbing"][..., 0]
-    assert (rec["info"]["truncated"][done] == truncated[done]).all()
-    assert not (rec["absorbing"] & ~rec["done"][..., None])[live].any()
+    step_limit = rec["info"]["step_limit"] & live
+    out = done & ~step_limit
+    assert not (step_limit & ~done).any()
+    assert (rec["absorbing"] == out[..., None])[live].all()
     winners = rec["info"]["game_winner"] & live[..., None]
-    assert (winners.sum(-1) == over).all()  # one winner per finished game, else none
+    assert (winners.sum(-1) == out).all()  # one player goes out, or none
+    assert (nxt.agent_hand_sizes[winners] == 0).all()
     reward = np.where(live[..., None], rec["reward"], 0.0)
-    # Only the last step of a finished game pays: +1 to the winner and
-    # -1 / (n - 1) to everyone else, so every reward vector sums to 0.
-    np.testing.assert_allclose(reward.sum(-1), 0.0, atol=1e-6)
+    # Only the step a player goes out on pays, by the cards held: +1 to that
+    # player, and every reward vector sums to 0. A cut-off game pays nothing.
+    np.testing.assert_allclose(reward.sum(-1), 0.0, atol=1e-5)
     assert (reward[winners] == 1.0).all()
-    assert (reward[over[..., None] & ~winners] == np.float32(-1.0 / (n - 1))).all()
-    assert (reward[~over] == 0.0).all()
-    assert rec["done"].any(0).all()  # the horizon is the number of recorded steps
+    assert (reward[~out] == 0.0).all()
+    sizes = nxt.agent_hand_sizes[out].astype(np.float32)
+    np.testing.assert_allclose(
+        reward[out], 1.0 - n * sizes / sizes.sum(-1, keepdims=True), atol=1e-6
+    )
+    assert (reward[out].max(-1) == 1.0).all() and (reward[out].min(-1) >= 1.0 - n).all()
+    assert rec["done"].any(0).all()  # the step limit is the number of recorded steps
     if name == "3p_cut":
-        assert truncated.sum() > 10
+        assert step_limit.sum() > 10
     else:
-        assert over.sum() >= 0.8 * live.shape[1]
+        assert out.sum() >= 0.8 * live.shape[1]
 
 
 def test_start_player_is_uniform():
@@ -650,19 +945,31 @@ def test_start_player_is_uniform():
 
 SEATLESS = {
     "pile_hand", "pile_claims", "pile_size", "phase", "claim_size", "claim_rank",
-    "pending_play_hand", "pending_play_count", "has_current_rank", "current_rank",
-    "free_lead", "challenge_status", "challenge_hand", "challenge_lie", "done",
-    "timestep",
+    "claim_hand", "has_current_rank", "current_rank", "free_lead",
+    "challenge_status", "challenge_hand", "challenge_lie", "done", "timestep",
 }
-PER_PLAYER = {"agent_hands", "agent_hand_sizes", "absorbing", "game_winner"}
+# field -> its player axes
+PER_PLAYER = {
+    "agent_hands": (-2,),
+    "pile_own": (-2,),
+    "agent_hand_sizes": (-1,),
+    "absorbing": (-1,),
+    "game_winner": (-1,),
+    "known_cards": (-3, -2),
+    "played_since": (-2, -1),
+}
 PLAYER_INDEX = {
-    "current_player_idx", "start_player_idx", "challenge_target_idx", "challenge_loser_idx",
+    "current_player_idx", "start_player_idx", "challenge_target_idx",
+    "challenger_idx", "challenged_idx",
 }
 
 
 def rotate(state, k, n):
     """Every player moves k seats on: player i's data becomes player (i + k)'s."""
-    fields = {f: jnp.roll(getattr(state, f), k, axis=-1 if f in ("absorbing", "game_winner", "agent_hand_sizes") else -2) for f in PER_PLAYER}
+    fields = {
+        f: jnp.roll(getattr(state, f), (k,) * len(axes), axis=axes)
+        for f, axes in PER_PLAYER.items()
+    }
     for f in PLAYER_INDEX:
         idx = getattr(state, f)
         fields[f] = jnp.where(idx >= 0, (idx + k) % n, idx)
@@ -673,7 +980,7 @@ def rotate(state, k, n):
 def test_seat_rotation_equivariance(games, name):
     """step(rotate(s), a) == rotate(step(s, a)); the observation and the legal
     actions don't depend on the absolute seats."""
-    assert set(BluffState.__dataclass_fields__) == SEATLESS | PER_PLAYER | PLAYER_INDEX
+    assert set(BluffState.__dataclass_fields__) == SEATLESS | set(PER_PLAYER) | PLAYER_INDEX
     env, rec = games[name]
     n = env.num_agents
     live = np.argwhere(rec["live"])
@@ -732,7 +1039,8 @@ def sc():
 
 
 def training_rollout(env, num_envs, num_steps, seed):
-    """Random play with env.step (auto-reset), as in the training scripts."""
+    """Random play with env.step (auto-reset), as in the training scripts.
+    The games cut off at the step limit are the truncated ones."""
 
     @jax.jit
     def run(key):
@@ -748,7 +1056,7 @@ def training_rollout(env, num_envs, num_steps, seed):
             ns, _, reward, _, done, info = jax.vmap(env.step)(
                 jax.random.split(k_step, num_envs), s, action
             )
-            return ns, (reward, done, info["truncated"], s.current_player_idx)
+            return ns, (reward, done, info["step_limit"], s.current_player_idx)
 
         last, (reward, done, truncated, player) = jax.lax.scan(
             one, state, jax.random.split(key_play, num_steps)
@@ -837,7 +1145,8 @@ def brute_force_q_lambda(q_max, rewards, dones, truncated, players, traces, last
 @pytest.fixture(scope="module")
 def rollouts():
     """Training-style rollouts (auto-reset, cut off mid-game) with many
-    truncations; the last one uses a 4-rank deck so that many games end."""
+    games cut off at the step limit; the last
+    one uses a 4-rank deck so that many games end with a player going out."""
     out = []
     for n, ranks, horizon, seed in ((2, 13, 60, 0), (3, 13, 45, 1), (2, 4, 5000, 2)):
         env = make("bluff", num_agents=n, num_ranks=ranks, horizon=horizon)
@@ -992,8 +1301,9 @@ def test_load_params_is_strict(sc, tmp_path):
 @pytest.mark.parametrize("num_agents, horizon", [(2, 30), (2, 4000), (3, 4000)])
 def test_evaluation_counts_wins_losses_and_draws(sc, num_agents, horizon):
     """bluff_game's evaluation: one learner seat rotating over all
-    num_agents seats; a win is emptying the hand first, a loss another
-    player doing so, a draw a game cut off at the horizon."""
+    num_agents seats; the return is 1 - num_agents x the share of the cards
+    left in hands that the seat holds when a player goes out and 0 in a game
+    cut off at the step limit, a win a positive return."""
     game = sc.bluff_game({"env_kwargs": {"num_agents": num_agents, "horizon": horizon}})
     env, n = game.env, 96
 
@@ -1013,15 +1323,25 @@ def test_evaluation_counts_wins_losses_and_draws(sc, num_agents, horizon):
     np.testing.assert_array_equal(seat, (seat[0] + np.arange(n)) % num_agents)
     returns = np.asarray(games.returns)
     np.testing.assert_allclose(np.asarray(result.ret), returns[np.arange(n), seat])
-    if horizon == 30:  # no random game ends this fast: all draws, not losses
-        assert draw.all()
+    sizes = np.asarray(games.states.agent_hand_sizes, np.float32)
+    went_out = np.asarray(games.states.game_winner)
+    shares = 1.0 - num_agents * sizes / sizes.sum(-1, keepdims=True)
+    np.testing.assert_allclose(
+        returns, np.where(went_out.any(-1, keepdims=True), shares, 0.0), atol=1e-6
+    )
+    np.testing.assert_allclose(returns.sum(-1), 0.0, atol=1e-5)
+    if horizon == 30:  # no random game ends this fast: every game is cut off
+        assert not went_out.any() and (np.asarray(result.length) == horizon).all()
+        np.testing.assert_array_equal(returns, 0.0)
+        np.testing.assert_array_equal(draw, 1.0)
     else:
-        # one winner (+1), every other player -1 / (num_agents - 1)
-        decided = draw == 0
-        assert decided.sum() >= n - 2
-        np.testing.assert_allclose(returns[decided].max(-1), 1.0)
-        np.testing.assert_allclose(returns[decided].sum(-1), 0.0, atol=1e-6)
-        assert n / num_agents / 3 < win.sum() < 2 * n / num_agents
+        # one player goes out (+1) in nearly every game, the learner in
+        # about its share of them
+        assert went_out.any(-1).sum() >= n - 2
+        np.testing.assert_array_equal(returns[went_out], 1.0)
+        learner_out = went_out[np.arange(n), seat].sum()
+        assert n / num_agents / 3 < learner_out < 2 * n / num_agents
+        assert win.sum() >= learner_out
     metrics = jax.jit(lambda key: game.vs_random(sc._act_random, None, 64, key))(KEY)
     assert float(metrics["win_rate_vs_random"]) + float(metrics["loss_rate_vs_random"]) + float(
         metrics["draw_rate_vs_random"]

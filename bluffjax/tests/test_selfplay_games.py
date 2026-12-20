@@ -192,8 +192,10 @@ def test_script_run(tmp_path, game, algo):
 
 @pytest.mark.parametrize("game", list(GAMES))
 def test_configs_are_leducs(game):
-    """The method's settings are Leduc Hold'em's; only the env and, for
-    PPO and MMD, vf_clip differ."""
+    """The method's settings are Leduc Hold'em's; only the env, for PPO and
+    MMD vf_clip, and the game's overrides of the frozen settings differ."""
+    from bluffjax.benchmarking.tuning.freeze import GAME_OVERRIDES
+
     nfsp = _config(GAMES[game][0], "ppo_nfsp")
     for algo in ALGOS:
         mine = OmegaConf.to_container(_config(GAMES[game][0], algo), resolve=False)
@@ -202,11 +204,12 @@ def test_configs_are_leducs(game):
         expected = {"env_name", "env_kwargs", "job_type", "save_dir", "exact_eval_interval"}
         if algo != "pqn":
             expected.add("vf_clip")
+        expected |= set(GAME_OVERRIDES.get((algo, GAMES[game][0]), {}))
         assert differ == expected, differ
         assert mine["env_kwargs"] == OmegaConf.to_container(nfsp["env_kwargs"])
         assert mine["num_timesteps"] == 1e9 and mine["wandb"] is False
     if game == "bluff":
-        assert mine["env_kwargs"]["horizon"] == 500
+        assert mine["env_kwargs"]["horizon"] == 5000
 
 
 def _random_rollout(env, num_envs: int, num_steps: int, rng):

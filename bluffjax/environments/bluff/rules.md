@@ -45,25 +45,26 @@ Play proceeds clockwise in rounds. Each round:
 
 ## Environment Rules
 
-### Default configuration: `num_agents=3`, `num_decks=1`, `num_ranks=13`, `num_suits=4`, `horizon=100` (a single standard 52-card deck, no jokers, 3 players). The training scripts use `horizon=500`.
+### Default configuration: `num_agents=3`, `num_decks=1`, `num_ranks=13`, `num_suits=4`, `horizon=100` (a single standard 52-card deck, no jokers, 3 players). The training configs (`bluffjax/examples/bluff/`) use 4 players, 7 ranks and `horizon=5000`.
 
 **Setup.** The deck is shuffled and dealt in equal shares to the players. The
 `deck_size % num_agents` leftover cards start face down in the central pile. A
 starting player is chosen uniformly at random.
 
-**Claims.** A claim is "k cards of rank r", with k from 1 to 4 and at most the
-claimant's hand size. The claimant puts k cards from their hand face down on
-the pile; they may be of any ranks (bluffing is unrestricted at the card
-level, but the number of cards is always exactly k). The claimed rank is:
+**Claims.** A claim is "k cards of rank r", with k from 1 to 4. The claimant
+puts k cards from their hand face down on the pile; they may be of any ranks
+(bluffing is unrestricted at the card level, but the number of cards is
+always exactly k). The claimed rank is:
 - on a **free lead** (the first claim of the game and the first claim after
   every challenge): any rank, named by the claimant;
 - otherwise: one rank above the previous claim's rank (King wraps to Ace).
 
 A claim takes several steps of the claimant:
-- **Phase 3 (free leads only): name the rank.**
-- **Phase 0: choose the claim size** (action a means a + 1 cards).
-- **Phase 1: pick the cards**, one per step; they leave the hand together
-  after the last pick.
+- **Phase 0 (free leads only): name the rank.**
+- **Phase 1: build the claim.** Each step puts one card of the hand on the
+  pile, or stops. The first step must put a card down. The claim is complete
+  when the claimant stops, and without a stop after the 4th card or after
+  the claimant's last card. Its size is the number of cards put down.
 
 **Challenges (phase 2).** Starting with the player after the claimant, each
 other player in turn order chooses to challenge or pass, one step each:
@@ -75,26 +76,36 @@ other player in turn order chooses to challenge or pass, one step each:
 - If everyone passes, the cards stay on the pile and the next player in turn
   order makes the next claim, at the next rank up.
 
-**Win condition.** A player wins when they have no cards left once their
+**Going out.** A player goes out when they have no cards left once their
 claim has been resolved: nobody challenged it, or the challenge failed. A
 player caught lying on their last cards picks up the pile and play goes on.
 
-**Rewards.** Zero-sum and paid only when the game ends: the winner gets +1
-and every other player -1 / (num_agents - 1). Every other step pays 0.
+**End of the game.** The game ends when a player goes out (`done` and
+`absorbing` are set). A game still going after `horizon` environment steps
+(the step limit) is cut off: `done` without `absorbing`, no outcome and no
+reward. A player who goes out on the last step has gone out.
 
-**Horizon.** A game that reaches `horizon` environment steps is cut off
-without a winner. This is a truncation, not an end of the game: every player
-gets 0, `done` is set but `absorbing` is not, so learners bootstrap from the
-value of the state reached.
+**Rewards.** Zero-sum and paid only on the step a player goes out. Player i gets
+`1 - num_agents * (cards in i's hand) / (cards in all hands)`: +1 for the
+player who went out, 0 for a player holding an equal share of the cards left
+in hands, and less the more cards a player holds (at worst
+`1 - num_agents`). The pile's cards count for nobody. Every other step pays 0.
+
+**Actions.** `2 * num_ranks + 3`, each decision with its own indices: name
+the rank at offset a (`[0, R)`), put down a card of rank offset a - R
+(`[R, 2R)`), stop (`2R`), challenge (`2R + 1`), pass (`2R + 2`).
 
 **Ranks are relative.** Rank-indexed actions and observation blocks are
-rotated so that offset 0 is the reference rank (the rank to claim, the rank
-just claimed, or after a challenge the rank that was challenged). The full
-observation layout is documented in `bluff.py`.
+rotated so that offset 0 is the reference rank (the rank being claimed, or
+after a challenge the rank that was challenged; before the first claim of the
+game, absolute ranks). The full observation layout, with what each player
+records of the cards seen entering the other hands, is documented in
+`bluff.py`.
 
 ## Simplifications vs. the Standard Game
-- **Terminal reward only.** Some house rules score the cards left in the
-  losers' hands; here only winning counts.
+- **Scoring by cards left.** The standard game only has a winner; here the
+  others are also scored by their share of the cards left in hands.
+- **Step limit.** A game is cut off after `horizon` steps, without an outcome.
 - **No lying about quantity.** The player always plays exactly as many
   physical cards as they claimed to play; the only bluffing dimension is
   *rank*, not *count* (some real-world variants also allow miscounting).
