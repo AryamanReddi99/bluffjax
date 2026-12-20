@@ -239,47 +239,32 @@
   "name": "kemps",
   "kind": "parallel",
   "num_agents": 4,
-  "num_actions": 182,
+  "num_actions": 27,
   "leaves": [
    {
-    "name": "agent_hands",
+    "name": "hand_counts",
     "dtype": "int32",
     "shape": [
      4,
-     4
-    ]
-   },
-   {
-    "name": "agent_hand_counts",
-    "dtype": "int32",
-    "shape": [
-     4,
-     13
-    ]
-   },
-   {
-    "name": "center_cards",
-    "dtype": "int32",
-    "shape": [
-     4
+     8
     ]
    },
    {
     "name": "center_counts",
     "dtype": "int32",
     "shape": [
-     13
+     8
     ]
    },
    {
-    "name": "deck",
+    "name": "stock",
     "dtype": "int32",
     "shape": [
-     32
+     12
     ]
    },
    {
-    "name": "deck_idx",
+    "name": "center_age",
     "dtype": "int32",
     "shape": []
    },
@@ -288,14 +273,13 @@
     "dtype": "int32",
     "shape": [
      4,
-     2
+     1
     ]
    },
    {
     "name": "signals",
     "dtype": "int32",
     "shape": [
-     4,
      4
     ]
    },
@@ -318,29 +302,37 @@
    }
   ],
   "bytes": {
-   "reset": 48828,
-   "step": 82470,
-   "avail": 8192
+   "reset": 54835,
+   "step": 119531,
+   "avail": 17337
   }
  },
  "bluff": {
   "name": "bluff",
   "kind": "aec",
-  "num_agents": 3,
-  "num_actions": 13,
+  "num_agents": 4,
+  "num_actions": 17,
   "leaves": [
    {
     "name": "pile_hand",
     "dtype": "float32",
     "shape": [
-     13
+     7
+    ]
+   },
+   {
+    "name": "pile_own",
+    "dtype": "float32",
+    "shape": [
+     4,
+     7
     ]
    },
    {
     "name": "pile_claims",
     "dtype": "float32",
     "shape": [
-     13
+     7
     ]
    },
    {
@@ -352,15 +344,15 @@
     "name": "agent_hands",
     "dtype": "float32",
     "shape": [
-     3,
-     13
+     4,
+     7
     ]
    },
    {
     "name": "agent_hand_sizes",
     "dtype": "int32",
     "shape": [
-     3
+     4
     ]
    },
    {
@@ -394,16 +386,11 @@
     "shape": []
    },
    {
-    "name": "pending_play_hand",
+    "name": "claim_hand",
     "dtype": "float32",
     "shape": [
-     13
+     7
     ]
-   },
-   {
-    "name": "pending_play_count",
-    "dtype": "int32",
-    "shape": []
    },
    {
     "name": "has_current_rank",
@@ -429,11 +416,16 @@
     "name": "challenge_hand",
     "dtype": "float32",
     "shape": [
-     13
+     7
     ]
    },
    {
-    "name": "challenge_loser_idx",
+    "name": "challenger_idx",
+    "dtype": "int32",
+    "shape": []
+   },
+   {
+    "name": "challenged_idx",
     "dtype": "int32",
     "shape": []
    },
@@ -443,10 +435,27 @@
     "shape": []
    },
    {
+    "name": "known_cards",
+    "dtype": "float32",
+    "shape": [
+     4,
+     4,
+     7
+    ]
+   },
+   {
+    "name": "played_since",
+    "dtype": "int32",
+    "shape": [
+     4,
+     4
+    ]
+   },
+   {
     "name": "absorbing",
     "dtype": "bool",
     "shape": [
-     3
+     4
     ]
    },
    {
@@ -458,7 +467,7 @@
     "name": "game_winner",
     "dtype": "bool",
     "shape": [
-     3
+     4
     ]
    },
    {
@@ -468,9 +477,9 @@
    }
   ],
   "bytes": {
-   "reset": 71967,
-   "step": 53475,
-   "avail": 16714
+   "reset": 89384,
+   "step": 84063,
+   "avail": 17380
   }
  },
  "five_card_draw": {
@@ -919,7 +928,7 @@
   "name": "werewolf",
   "kind": "aec",
   "num_agents": 8,
-  "num_actions": 26,
+  "num_actions": 22,
   "leaves": [
    {
     "name": "roles",
@@ -941,7 +950,7 @@
     "shape": []
    },
    {
-    "name": "night_subphase",
+    "name": "day",
     "dtype": "int32",
     "shape": []
    },
@@ -956,40 +965,38 @@
     "shape": []
    },
    {
-    "name": "night_order",
-    "dtype": "int32",
-    "shape": [
-     4
-    ]
-   },
-   {
-    "name": "doctor_target",
-    "dtype": "int32",
-    "shape": []
-   },
-   {
-    "name": "seer_target",
-    "dtype": "int32",
-    "shape": []
-   },
-   {
-    "name": "werewolf_targets",
-    "dtype": "int32",
-    "shape": [
-     2
-    ]
-   },
-   {
     "name": "seer_results",
-    "dtype": "float32",
+    "dtype": "int32",
     "shape": [
      8
+    ]
+   },
+   {
+    "name": "killed_day",
+    "dtype": "int32",
+    "shape": [
+     8
+    ]
+   },
+   {
+    "name": "voted_out_day",
+    "dtype": "int32",
+    "shape": [
+     8
+    ]
+   },
+   {
+    "name": "first_speakers",
+    "dtype": "int32",
+    "shape": [
+     3
     ]
    },
    {
     "name": "claim_kind",
     "dtype": "int32",
     "shape": [
+     3,
      8
     ]
    },
@@ -997,26 +1004,20 @@
     "name": "claim_target",
     "dtype": "int32",
     "shape": [
+     3,
      8
     ]
    },
    {
-    "name": "accusations",
+    "name": "ballots",
     "dtype": "int32",
     "shape": [
-     2,
+     3,
      8
     ]
    },
    {
-    "name": "votes",
-    "dtype": "int32",
-    "shape": [
-     8
-    ]
-   },
-   {
-    "name": "last_votes",
+    "name": "kill_votes",
     "dtype": "int32",
     "shape": [
      8
@@ -1051,9 +1052,9 @@
    }
   ],
   "bytes": {
-   "reset": 60824,
-   "step": 105574,
-   "avail": 10853
+   "reset": 72335,
+   "step": 120258,
+   "avail": 12044
   }
  }
 }

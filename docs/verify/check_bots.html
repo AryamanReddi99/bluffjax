@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>running</title>
+<!-- Compare the page's bots with the JAX heuristics on the decisions recorded by make_bot_ref.py: on
+     every recorded state the bot is asked SAMPLES times, and it must choose exactly the actions the
+     heuristic chose, each as often (within TOLERANCE). Serve docs/ and open
+     verify/check_bots.html?games=bluff,kemps,werewolf; the title becomes "done" at the end. -->
+<pre id="out"></pre>
+<span id="logo-cards" hidden></span>
+<script type="module">
+  const SAMPLES = 400, TOLERANCE = 0.2;
+  // The page's games without its engine: index.html's script up to the engine, as a module.
+  const page = await (await fetch("../index.html")).text();
+  const open = '<script type="module">';
+  const source = page.slice(page.indexOf(open) + open.length, page.indexOf("// ---------------------------------------------------------------- engine"));
+  const { GAMES } = await import(URL.createObjectURL(new Blob([source + "\nexport { GAMES };"], { type: "text/javascript" })));
+
+  const out = document.getElementById("out");
+  for (const name of new URLSearchParams(location.search).get("games").split(",")) {
+    const { records } = await (await fetch(`refs/${name}_bot.json`)).json();
+    let bad = null, several = 0, worst = 0;
+    for (const [i, { S, seat, av, probs }] of records.entries()) {
+      const counts = {};
+      for (let k = 0; k < SAMPLES; k++) { const a = GAMES[name].bot(S, seat, av); counts[a] = (counts[a] ?? 0) + 1; }
+      if (Object.keys(probs).length > 1) several++;
+      for (const a of new Set([...Object.keys(counts), ...Object.keys(probs)])) {
+        const diff = Math.abs((counts[a] ?? 0) / SAMPLES - (probs[a] ?? 0));
+        worst = Math.max(worst, diff);
+        if (!bad && (!(a in counts) || !(a in probs) || diff > TOLERANCE)) bad = `decision ${i} (seat ${seat}): page ${JSON.stringify(counts)} of ${SAMPLES}, JAX ${JSON.stringify(probs)}`;
+      }
+    }
+    out.textContent += `${bad ? "FAIL" : "PASS"} ${name}: ${records.length} decisions, ${several} of them with several actions, largest frequency difference ${worst.toFixed(3)}${bad ? ", first mismatch: " + bad : ""}\n`;
+  }
+  document.title = "done";
+</script>

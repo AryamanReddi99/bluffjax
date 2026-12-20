@@ -38,9 +38,18 @@ from bluffjax.environments.env import ParallelEnv  # noqa: E402
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE / "games"
 
-# Constructor arguments that differ from the environment defaults. Bluff uses
-# the training horizon: most games outlast the default of 100 steps.
-ENV_KWARGS = {"bluff": {"horizon": 500}}
+# Constructor arguments that differ from the environment defaults: the paper's
+# settings, the env_kwargs of bluffjax/examples/<game>/config_ppo.yaml (Kemps
+# is played at its defaults).
+ENV_KWARGS = {
+    "bluff": {"num_agents": 4, "num_ranks": 7, "horizon": 5000},
+    "werewolf": {
+        "num_agents": 8,
+        "num_werewolves": 2,
+        "visible_votes": True,
+        "reveal_roles": True,
+    },
+}
 
 
 def export_game(name):

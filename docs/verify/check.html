@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>running</title>
+<!-- check.mjs for a browser: replay the JAX reference rollouts of make_ref.py through whlo and compare
+     state hashes, rewards, done flags and legal-action masks. Serve docs/ and open
+     verify/check.html?games=bluff,kemps; the title becomes "done" when every game has its line. -->
+<pre id="out"></pre>
+<script type="module">
+  import { compile } from "../vendor/whlo/src/index.mjs";
+
+  const out = document.getElementById("out");
+  const text = async (url) => (await fetch(url)).text();
+  const index = JSON.parse(await text("../games/index.json"));
+  const hash = async (leaves) => {
+    const bytes = new Uint8Array(leaves.reduce((n, l) => n + l.byteLength, 0));
+    let at = 0;
+    for (const l of leaves) { bytes.set(new Uint8Array(l.buffer, l.byteOffset, l.byteLength), at); at += l.byteLength; }
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-1", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  for (const name of new URLSearchParams(location.search).get("games").split(",")) {
+    const meta = index[name];
+    const ref = JSON.parse(await text(`refs/${name}.json`));
+    const load = async (k) => compile(await text(`../games/${name}/${k}.mlir`));
+    const [reset, step, avail] = [await load("reset"), await load("step"), await load("avail")];
+    const n = meta.leaves.length;
+    const run = (exe, args) => {
+      const res = exe.run(Object.fromEntries(exe.inputs.map((s, i) => [s.name, args[i]])));
+      return exe.outputs.map((o) => res[o.name]);
+    };
+    let ep = 0;
+    let leaves = run(reset, [new Uint32Array([1, ep])]);
+    let bad = (await hash(leaves)) === ref.hashes[0] ? null : "state at reset";
+    for (let i = 0; i < ref.actions.length && !bad; i++) {
+      const av = Array.from(run(avail, leaves)[0]);
+      if (av.join() !== ref.avails[i].join()) { bad = `avail at step ${i}`; break; }
+      const res = run(step, [new Uint32Array([0, i]), ...leaves, Int32Array.from([ref.actions[i]].flat())]);
+      leaves = res.slice(0, n);
+      const r = Array.from(res[n]);
+      if (r.some((v, j) => Math.abs(v - ref.rewards[i][j]) > 1e-4)) { bad = `reward at step ${i}: ${r} vs ${ref.rewards[i]}`; break; }
+      if (res[n + 1][0] !== ref.dones[i]) { bad = `done at step ${i}`; break; }
+      if (res[n + 1][0]) leaves = run(reset, [new Uint32Array([1, ++ep])]);
+      if ((await hash(leaves)) !== ref.hashes[i + 1]) bad = `state after step ${i}`;
+    }
+    out.textContent += `${bad ? "FAIL" : "PASS"} ${name}: ${ref.actions.length} steps, ${ep} episodes${bad ? ", first mismatch: " + bad : ""}\n`;
+  }
+  document.title = "done";
+</script>
