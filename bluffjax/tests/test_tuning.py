@@ -48,20 +48,27 @@ def test_every_setting_is_a_config_key(method, game):
     assert set(S.sample_configs(method)[0]) <= set(config)
 
 
-@pytest.mark.parametrize("method, game", sorted(S.GAME_SETTINGS))
-def test_game_settings(method, game):
-    """Per-game settings are config keys; R-NaD's 5-card Goofspiel batch is
-    OpenSpiel's 256 episodes (5 steps each) and its run 1e9 env steps."""
-    with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
-        config = yaml.safe_load(f)
-    settings = S.GAME_SETTINGS[(method, game)]
-    assert set(settings) <= set(config)
-    if (method, game) == ("rnad", "goofspiel"):
-        per_step = settings["num_envs"] * config["num_steps_per_env_per_update"]
-        assert per_step == 256 * 5
-        assert settings["num_update_steps"] * per_step == pytest.approx(S.NUM_TIMESTEPS, rel=3e-3)
-        assert settings["num_update_steps"] % settings["eval_interval"] == 0
-        assert settings["exact_eval_interval"] % settings["eval_interval"] == 0
+GAMES = ("kuhn", "leduc", "HUL", "HUNL", "five_card_draw", "seven_card_stud", "goofspiel", "bluff",
+         "kemps", "werewolf")
+
+
+@pytest.mark.parametrize("game", GAMES)
+def test_rnad_is_matched_to_ppo(game):
+    """In every game R-NaD's learner steps (one gradient step each) are PPO's
+    gradient steps and its env steps are PPO's."""
+    configs = {}
+    for method in ("ppo", "rnad"):
+        with open(os.path.join(EXAMPLES, game, f"config_{method}.yaml")) as f:
+            configs[method] = yaml.safe_load(f)
+    ppo, rnad = configs["ppo"], configs["rnad"]
+    ppo_batch = ppo["num_envs"] * ppo["num_steps_per_env_per_update"]
+    ppo_updates = int(ppo["num_timesteps"] // ppo_batch)
+    rnad_batch = rnad["num_envs"] * rnad["num_steps_per_env_per_update"]
+    assert rnad["num_update_steps"] == ppo_updates * ppo["num_epochs"] * ppo["num_minibatches"]
+    assert rnad["num_update_steps"] * rnad_batch == ppo_updates * ppo_batch
+    assert (rnad["num_update_steps"], rnad_batch) == (S.RNAD_UPDATE_STEPS, S.RNAD_TRANSITIONS_PER_STEP)
+    assert rnad["num_update_steps"] % rnad["eval_interval"] == 0
+    assert rnad["num_update_steps"] % 2 == 0  # the half checkpoint
 
 
 def _write_run(path, config, steps):

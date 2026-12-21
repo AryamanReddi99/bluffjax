@@ -32,6 +32,11 @@ TUNING_SEED, TUNING_NUM_SEEDS = 1000, 3
 # Fixed per method, so adding a method later leaves the others' samples unchanged.
 METHOD_INDEX = {"ppo": 0, "pqn": 1, "mmd": 2, "ppo_nfsp": 3, "pqn_nfsp": 4, "rnad": 5}
 NUM_TIMESTEPS = 1e9
+# PPO's default shape (COMMON_BASE and COMMON_PG: 1024 envs x 64 steps, 4 epochs
+# x 4 minibatches), which the frozen PPO configuration keeps: 15258 updates of
+# 65536 transitions, 16 gradient steps each.
+RNAD_UPDATE_STEPS = int(NUM_TIMESTEPS // (1024 * 64)) * 4 * 4  # 244128
+RNAD_TRANSITIONS_PER_STEP = 1024 * 64 // (4 * 4)  # 4096
 
 
 @dataclass(frozen=True)
@@ -75,20 +80,15 @@ BASE: dict[str, dict] = {
     # COMMON_BASE's lr_final_frac nor a discount is applied.
     "ppo_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
     "pqn_nfsp": {"num_timesteps": NUM_TIMESTEPS, "num_envs": 1024, "exact_eval_interval": 100},
-    # R-NaD counts learner steps; every game's config sizes its batch to
-    # OpenSpiel's 256 episodes per learner step and its run to 1e9 env steps.
-    "rnad": {},
-}
-
-# Settings of one method in one tuning game beyond the game's config: R-NaD's
-# Goofspiel config is sized for 13 cards; with 5, 256 episodes are 320 envs x 4
-# steps and 1e9 env steps are 780000 learner steps.
-GAME_SETTINGS: dict[tuple[str, str], dict] = {
-    ("rnad", "goofspiel"): {
-        "num_envs": 320,
-        "num_update_steps": 780000,
-        "eval_interval": 1000,
-        "exact_eval_interval": 5000,
+    # R-NaD takes one gradient step per learner step and is matched to PPO on
+    # both totals: RNAD_UPDATE_STEPS learner steps (PPO's gradient steps) of
+    # RNAD_TRANSITIONS_PER_STEP transitions (every game's config splits them
+    # into num_envs x num_steps_per_env_per_update) are PPO's env steps.
+    # Evaluation every RNAD_UPDATE_STEPS / 96 learner steps.
+    "rnad": {
+        "num_update_steps": RNAD_UPDATE_STEPS,
+        "eval_interval": RNAD_UPDATE_STEPS // 96,
+        "exact_eval_interval": RNAD_UPDATE_STEPS // 96,
     },
 }
 
@@ -162,8 +162,8 @@ SPACES: dict[str, dict[str, Param]] = {
         "sl_num_steps_per_update": Param(512, "int_scale", (-1, 0, 1)),
         "sl_reservoir_capacity": Param(2_000_000, "int_scale", (-1, 0, 1)),
     },
-    # R-NaD around OpenSpiel's RNaDConfig defaults; the batch stays at
-    # OpenSpiel's 256 episodes per learner step.
+    # R-NaD around OpenSpiel's RNaDConfig defaults; the batch is not tuned
+    # (BASE).
     "rnad": {
         "learning_rate": Param(5e-5, "scale", (-2, -1, 0, 1, 2)),
         "eta_reward_transform": Param(0.2, "scale", (-3, -2, -1, 0, 1)),

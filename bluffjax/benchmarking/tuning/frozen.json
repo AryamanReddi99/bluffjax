@@ -115,15 +115,18 @@
   }
  },
  "rnad": {
-  "config_index": 0,
-  "score": 0.08514636748027686,
+  "config_index": 13,
+  "score": 0.07128679281960716,
   "settings": {
-   "learning_rate": 5e-05,
-   "eta_reward_transform": 0.2,
+   "num_update_steps": 244128,
+   "eval_interval": 2543,
+   "exact_eval_interval": 2543,
+   "learning_rate": 0.0002,
+   "eta_reward_transform": 0.4,
    "entropy_schedule_size": [
-    20000
+    2500
    ],
-   "target_network_avg": 0.001,
+   "target_network_avg": 0.002,
    "nerd_beta": 2.0,
    "c_vtrace": 1.0
   }

@@ -1,32 +1,34 @@
-# R-NaD (bluffjax/examples/rnad_common.py, bluff_rnad.py) with OpenSpiel's
-# RNaDConfig defaults (open_spiel/python/algorithms/rnad/rnad.py), as in
-# leduc/config_rnad.yaml; env settings as in config_ppo.yaml. OpenSpiel plays
-# batch_size = 256 fresh episodes per learner step; here num_envs x
-# num_steps_per_env_per_update transitions per learner step, in episodes that
-# run across steps.
-# The window holds the horizon - 1 steps before the new ones, so the new steps
-# are a whole horizon (the window is at most twice the new steps): 8 envs x
-# 5000 steps = 40000 transitions per learner step, about 100 self-play games
-# (370 to 560 steps each over a 1e9-step run; OpenSpiel: 256 episodes); 25000
-# learner steps = 1e9 env steps.
+# R-NaD (bluffjax/examples/rnad_common.py, bluff_rnad.py) after OpenSpiel's
+# implementation (open_spiel/python/algorithms/rnad/rnad.py); env settings as in
+# config_ppo.yaml.
+# One gradient step per learner step. The run is matched to PPO's on both
+# totals: 244128 learner steps (PPO's gradient steps: 15258 updates x 4 epochs
+# x 4 minibatches) of num_envs x num_steps_per_env_per_update = 4096
+# transitions are 999948288 env steps (PPO's: 15258 x 1024 x 64). OpenSpiel
+# plays batch_size = 256 fresh episodes per learner step instead; here the
+# episodes run across steps, and a learner step trains on those that end in
+# its 4096 new transitions.
+# The window holds the horizon - 1 = 4999 steps before the new ones. 8 envs x
+# 512 steps: 7 to 11 self-play games per learner step (370 to 560 steps each
+# over a 1e9-step run).
 # The method's settings are the frozen tuning configuration
-# (bluffjax/benchmarking/tuning/frozen.json: config 0, these defaults).
-num_update_steps: 25000  # learner steps; the half/ checkpoint after 12500
+# (bluffjax/benchmarking/tuning/frozen.json: config 13, tuned at this shape).
+num_update_steps: 244128  # learner steps; the half/ checkpoint after 122064
 num_envs: 8
-num_steps_per_env_per_update: 5000
+num_steps_per_env_per_update: 512
 
 policy_network_layers: [256, 256]
-learning_rate: 5.0e-05
+learning_rate: 0.0002
 adam_b1: 0.0
 adam_b2: 0.999
 adam_eps: 1e-7  # OpenSpiel's 10e-8
 clip_gradient: 10000  # elementwise, on the update
-target_network_avg: 0.001  # Polyak rate of params_target
+target_network_avg: 0.002  # Polyak rate of params_target
 # Regularisation iterations: entropy_schedule_size[k] learner steps, repeated
 # entropy_schedule_repeats[k] times (the last size forever)
-entropy_schedule_size: [20000]
+entropy_schedule_size: [2500]
 entropy_schedule_repeats: [1]
-eta_reward_transform: 0.2
+eta_reward_transform: 0.4
 nerd_beta: 2.0
 nerd_clip: 10000
 c_vtrace: 1.0
@@ -36,7 +38,7 @@ c_vtrace: 1.0
 # of the output policy (softmax of params_target) against uniformly random
 # legal play (*_vs_random, see the script) and the game metrics of the
 # interval's rollouts (game/)
-eval_interval: 100
+eval_interval: 2543
 compare_episodes: 1000
 
 env_name: bluff
